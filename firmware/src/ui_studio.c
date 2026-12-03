@@ -6,7 +6,10 @@
  * LAYERS (a function button held: what the 16 white keys and the knobs do now), HOLD (a hold to
  * confirm: clear, save), REC (armed / free take). Every band is drawn into the canvas only when its
  * signature changed. */
-static uint8_t drum_page, drum_cursor;   /* drum_page: 0 GRID, 1 KIT, 2 SOUND (2.7: a sound's TUNE, DECAY) */
+static uint8_t drum_page, drum_cursor;   /* drum_page: 0 GRID, 1 KIT, 2 SOUND (2.7: a sound's TUNE, DECAY), 3 RAND (a
+                                          * sound's RAND, PITCH and LEVEL randomness) */
+#define DRUM_PAGES 4u
+static const char *const DRUM_PAGE_N[DRUM_PAGES] = {"grid", "kit", "sound", "rand"};
 #define drum_lane pen_lane                 /* (2.7.1) one drum sound picked everywhere: the GRID, SOUND, the SEQ layer, a pad
                                             * played (seq.c pen_lane) */
 /* (2.7.1) the black keys pick the drum sound on the GRID page and in the SEQ layer (the pages: OCT- / OCT+), never heard;
@@ -383,23 +386,26 @@ UI_SMALL static void drum_screen_draw(void)
         te_header(st, TE_DRUM, &head, -1);
     }
     sig = kit * 131u + drum_page * 7u + drum_lane * 977u + bank * 31u + len + (uint32_t)drum_tweaked() * 7919u;   /* title band */
-    if (ui.force || sig != title_sig) {
+    if (ui.force || sig != title_sig) {                /* the kit's number, then the pages in a row (the kit's style is
+                                                        * in the header already): the one shown white, underlined */
         char b[8];
         title_sig = sig;
         cv_begin(240, 44, C_BLACK);
         cv_rect(2, 4, 34, 34, TE_DRUM);
         fmt_int(b, (int32_t)kit + 1);
         cv_text(19 - text_w(&FONT_S, b) / 2, 13, &FONT_S, b, C_BLACK);
-        cv_text(44, 6, &FONT_L, DRUM_KIT_NAMES[kit], C_WHITE);
-        cv_text(194, 1, &FONT_S, "grid", drum_page == 0 ? C_WHITE : TE_G3);
-        cv_text(194, 15, &FONT_S, "kit", drum_page == 1 ? C_WHITE : TE_G3);
-        cv_text(194, 29, &FONT_S, "sound", drum_page == 2 ? C_WHITE : TE_G3);
-        cv_rect(188, 5 + (int32_t)drum_page * 14, 3, 9, TE_DRUM);
+        for (i = 0; i < DRUM_PAGES; i++) {
+            int32_t cx = 66 + (int32_t)i * 47;
+            te_text_c(cx, 13, DRUM_PAGE_N[i], i == drum_page ? C_WHITE : TE_G3);
+            if (i == drum_page)
+                cv_rect(cx - 20, 30, 40, 3, TE_DRUM);
+        }
         cv_blit(0, 40);
     }
     sig = drum_page + drum_lane * 7u + drum_cursor * 101u + song.playing * 71u + len * 3u + ui.sheet * 7919u +
           (uint32_t)(TDRUM->micro[drum_cursor] + 64) * 104729u + step_fill(TDRUM, drum_cursor) * 13u;
     for (i = 0; i < DRUM_LANES; i++) sig = sig * 5u + (uint32_t)(drum_tune[i] + 8) * 9u + (uint32_t)(drum_dec[i] + 4);
+    for (i = 0; i < DRUM_LANES; i++) sig = sig * 7u + drum_rand[i] * 17u + drum_rpit[i] * 5u + drum_rvel[i];
     if (song.playing) sig = sig * 31u + TDRUM->seq_idx;
     for (i = 0; i < DRUM_LANES; i++) sig = sig * 3u + (pad_lit[i] != 0);
     for (i = 0; i < len; i++) {
@@ -447,16 +453,19 @@ UI_SMALL static void drum_screen_draw(void)
                 if (m > 0) { nu[0] = '+'; fmt_int(nu + 1, m); }
                 sheet_bar(84, DSHEET_N, val, ui.sheet - 1u, TE_DIM[3]);
             }
-        } else {                                       /* KIT: 16 pads, lit on each hit; SOUND (2.7): the one KNOB 1 picks
-                                                        * framed, a tuned or shortened / lengthened one marked */
+        } else {                                       /* KIT: 16 pads, lit on each hit; SOUND (2.7), RAND: the one KNOB 1
+                                                        * picks framed, a tuned or shortened / lengthened one (SOUND), a
+                                                        * random one (RAND) marked */
             for (i = 0; i < DRUM_LANES; i++) {
                 int32_t x = 2 + (int32_t)(i % 4u) * 60, y = (int32_t)(i / 4u) * 25;
                 cv_rect(x, y, 56, 23, pad_lit[i] ? TE_DRUM : TE_G1);
-                if (drum_page == 2u && i == drum_lane) {
+                if (drum_page >= 2u && i == drum_lane) {
                     cv_rect(x, y, 56, 1, C_WHITE), cv_rect(x, y + 22, 56, 1, C_WHITE);
                     cv_rect(x, y, 1, 23, C_WHITE), cv_rect(x + 55, y, 1, 23, C_WHITE);
                 }
                 if (drum_page == 2u && (drum_tune[i] || drum_dec[i]))
+                    cv_rect(x + 3, y + 3, 4, 4, TE_DRUM);
+                if (drum_page == 3u && (drum_rand[i] || drum_rpit[i] || drum_rvel[i]))
                     cv_rect(x + 3, y + 3, 4, 4, TE_DRUM);
                 te_text_c(x + 28, y + 4, LANE_SHORT[i], pad_lit[i] ? C_BLACK : i == drum_lane ? C_WHITE : TE_G3);
             }
@@ -467,7 +476,9 @@ UI_SMALL static void drum_screen_draw(void)
         static char v[4][12];
         const char *val[4] = {v[0], v[1], v[2], v[3]};
         static const char *const LG[4] = {"sound", "step", "hit", "level"}, *const LK[4] = {"kit", "level", "reverb", "pan"},
-                                 *const LS[4] = {"sound", "tune", "decay", "level"};
+                                 *const LS[4] = {"sound", "tune", "decay", "level"},
+                                 *const LR[4] = {"sound", "rand", "pitch", "level"};
+        static const char *const RP_N[4] = {"off", "25c", "1st", "4st"}, *const RV_N[4] = {"off", "12", "25", "45"};
         int32_t ratio[4];
         if (!drum_page) {
             const dstep_t *s = &TDRUM->dstep[drum_cursor];
@@ -493,6 +504,22 @@ UI_SMALL static void drum_screen_draw(void)
             ratio[2] = (drum_dec[drum_lane] - DRUM_DEC_MIN) * 1000 / (DRUM_DEC_MAX - DRUM_DEC_MIN);
             ratio[3] = song.g[G_DRLVL] * 1000 / 127;
             te_dials(184, LS, val, ratio, 3u, &footer);
+        } else if (drum_page == 3u) {                  /* RAND: the sound, how often its steps turn over, how much its
+                                                        * pitch and level wander from hit to hit */
+            str_cpy(v[0], LANE_SHORT[drum_lane], 8);
+            if (drum_rand[drum_lane]) {
+                fmt_int(v[1], DRUM_RAND_PCT[drum_rand[drum_lane] & 7u]);
+                str_cpy(v[1] + str_len(v[1]), "%", 2);
+            } else {
+                str_cpy(v[1], "off", 8);
+            }
+            str_cpy(v[2], RP_N[drum_rpit[drum_lane] & 3u], 8);
+            str_cpy(v[3], RV_N[drum_rvel[drum_lane] & 3u], 8);
+            ratio[0] = (int32_t)drum_lane * 1000 / (DRUM_LANES - 1);
+            ratio[1] = drum_rand[drum_lane] * 1000 / DRUM_RAND_MAX;
+            ratio[2] = drum_rpit[drum_lane] * 1000 / DRUM_RND_MAX;
+            ratio[3] = drum_rvel[drum_lane] * 1000 / DRUM_RND_MAX;
+            te_dials(184, LR, val, ratio, 3u, &footer);
         } else {
             fmt_int(v[0], (int32_t)kit + 1);
             fmt_int(v[1], song.g[G_DRLVL] * 100 / 127);
@@ -659,7 +686,7 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
             else if (!song.playing && arrangement_enabled && !arr_valid(&arrangement, arrangement_ready())) ui_message("EMPTY SECTION: REC");
             else transport_req = song.playing ? 2 : 1;
         } else if (b == B_SEQ || b == B_EDIT) {
-            drum_page = (uint8_t)((drum_page + 1u) % 3u);   /* GRID -> KIT -> SOUND (2.7) */
+            drum_page = (uint8_t)((drum_page + 1u) % DRUM_PAGES);   /* GRID -> KIT -> SOUND (2.7) -> RAND */
             ui.msg_t = 0;
             ui.force = 1;
         } else if (b == B_SAVE) {
@@ -667,13 +694,13 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
             return;
         }
     }
-    if ((s = panel_enc(EN_SELECT)) && (uint32_t)clamp((int32_t)drum_page + s, 0, 2) != drum_page) {   /* SELECT: grid <-
-                                                                     * kit -> sound (2.7), its pages */
-        drum_page = (uint8_t)clamp((int32_t)drum_page + s, 0, 2);
+    if ((s = panel_enc(EN_SELECT)) && (uint32_t)clamp((int32_t)drum_page + s, 0, DRUM_PAGES - 1) != drum_page) {   /* SELECT:
+                                                                     * grid <- kit -> sound (2.7) -> rand, its pages */
+        drum_page = (uint8_t)clamp((int32_t)drum_page + s, 0, DRUM_PAGES - 1);
         ui.msg_t = 0;
         ui.force = 1;
     }
-    if (drum_page == 2u && notes) {                    /* SOUND (2.7): the key played picks its sound (it is heard
+    if (drum_page >= 2u && notes) {                    /* SOUND (2.7), RAND: the key played picks its sound (it is heard
                                                         * as the keys always play it) */
         for (k = 0; k < 32u; k++)
             if ((notes >> k) & 1u) {
@@ -737,6 +764,18 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
                 }
             }
             if (k == 3) song.g[G_DRLVL] = (int16_t)clamp(song.g[G_DRLVL] + s, 0, 127);
+        } else if (drum_page == 3u) {                  /* RAND: the next sequenced hits have it */
+            if (k == 0) {
+                uint8_t l = (uint8_t)clamp(drum_lane + s, 0, DRUM_LANES - 1);
+                if (l != drum_lane) drum_hear(l);
+                drum_lane = l;
+            }
+            if (k == 1)                                /* RAND: right is more often turned over */
+                drum_rand[drum_lane] = (uint8_t)clamp((int32_t)drum_rand[drum_lane] + s, 0, DRUM_RAND_MAX);
+            if (k == 2)
+                drum_rpit[drum_lane] = (uint8_t)clamp((int32_t)drum_rpit[drum_lane] + s, 0, DRUM_RND_MAX);
+            if (k == 3)
+                drum_rvel[drum_lane] = (uint8_t)clamp((int32_t)drum_rvel[drum_lane] + s, 0, DRUM_RND_MAX);
         } else {
             if (k == 0) TDRUM->p[P_E0] = (int16_t)clamp(TDRUM->p[P_E0] + s, 0, DRUM_KITS - 1);
             if (k == 1) song.g[G_DRLVL] = (int16_t)clamp(song.g[G_DRLVL] + s, 0, 127);

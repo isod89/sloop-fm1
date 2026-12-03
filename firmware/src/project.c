@@ -457,6 +457,50 @@ static void drum_tw_get(const project_t *p)
     }
 }
 
+/* the DRUMS screen's RAND page in a project: each sound's RAND (3 bits), PITCH and LEVEL randomness (2 bits each),
+ * 16 x 7 bits in the drum track's ATK .. ED SHP (the drum track has its own voices: no envelope, no ENV depths; they
+ * were free), and a check of them in its LFO RATE (free too). A project saved before keeps neither mark: it opens
+ * with no randomness. Applied, those drum track values go back to their defaults (an older SLOOP clamps them) */
+#define DRUM_RND_MARK 0x5300                    /* (0x5200: the first RAND page, with CHANCE: opens with none) */
+#define DRUM_RND_W0 P_ATK                       /* P_ATK .. P_ED_SHP: seven words */
+#define DRUM_RND_CK P_LRATE
+_Static_assert(P_ED_SHP == DRUM_RND_W0 + 6 && DRUM_RND_CK < PROJ_NC6, "RAND: seven 16-bit drum track values, then the check");
+UI_SMALL static uint32_t drum_rnd_sum(const int16_t *w)
+{
+    uint32_t i, s = 0xA5u;
+    for (i = 0; i < 7u; i++)
+        s += ((uint32_t)(uint16_t)w[i] & 0xFFu) * (i * 2u + 1u) + ((uint32_t)(uint16_t)w[i] >> 8) * (i * 2u + 2u);
+    return s & 0xFFu;
+}
+UI_SMALL static void drum_rnd_put(project_t *p)
+{
+    uint16_t w[7] = {0};
+    uint32_t l, b;
+    for (l = 0; l < DRUM_LANES; l++) {
+        uint32_t v = ((uint32_t)drum_rand[l] & 7u) | ((uint32_t)drum_rpit[l] & 3u) << 3 | ((uint32_t)drum_rvel[l] & 3u) << 5;
+        for (b = 0; b < 7u; b++)
+            if ((v >> b) & 1u)
+                w[(l * 7u + b) / 16u] |= (uint16_t)(1u << ((l * 7u + b) % 16u));
+    }
+    for (l = 0; l < 7u; l++)
+        p->t[TRK_DRUM].p[DRUM_RND_W0 + l] = (int16_t)w[l];
+    p->t[TRK_DRUM].p[DRUM_RND_CK] = (int16_t)(DRUM_RND_MARK | drum_rnd_sum(&p->t[TRK_DRUM].p[DRUM_RND_W0]));
+}
+static void drum_rnd_get(const project_t *p)
+{
+    const int16_t *w = &p->t[TRK_DRUM].p[DRUM_RND_W0];
+    uint32_t l, b, ok = (uint16_t)p->t[TRK_DRUM].p[DRUM_RND_CK] == (DRUM_RND_MARK | drum_rnd_sum(w));
+    for (l = 0; l < DRUM_LANES; l++) {
+        uint32_t v = 0;
+        for (b = 0; ok && b < 7u; b++)
+            if (((uint16_t)w[(l * 7u + b) / 16u] >> ((l * 7u + b) % 16u)) & 1u)
+                v |= 1u << b;
+        drum_rand[l] = (uint8_t)(v & 7u);
+        drum_rpit[l] = (uint8_t)((v >> 3) & 3u);
+        drum_rvel[l] = (uint8_t)((v >> 5) & 3u);
+    }
+}
+
 UI_SMALL static void proj_capture(project_t *p)        /* what is playing now, as a project */
 {
     uint32_t i;
@@ -480,6 +524,7 @@ UI_SMALL static void proj_capture(project_t *p)        /* what is playing now, a
         memcpy(p->t[i].lock, trk[i].lock, sizeof trk[i].lock);
     }
     drum_tw_put(p);                                     /* (2.7) the drum sounds' TUNE and DECAY */
+    drum_rnd_put(p);                                    /* the drum sounds' RAND */
     p->sum = proj_sum(p);
 }
 
@@ -498,6 +543,7 @@ static void proj_apply(const project_t *p, int all)
     song.g[G_DRDLY] = (int16_t)clamp(p->drdly, GP[G_DRDLY].min, GP[G_DRDLY].max);   /* (a load and a section, as REV) */
     proj_tx_get(p);                                     /* GLO > TEXTURE (2.6): a load and a section */
     drum_tw_get(p);                                     /* (2.7) the drum sounds' TUNE and DECAY: a load and a section */
+    drum_rnd_get(p);                                    /* their RAND: a load and a section */
     for (k = 0; k < NTRK; k++) {
         track_t *t = &trk[k];
         const proj_trk_t *s = &p->t[k];
@@ -510,6 +556,9 @@ static void proj_apply(const project_t *p, int all)
                                     i >= P_E0 && i <= P_E7 ? &ENGINES[e]->edit[i - P_E0] : &TP[i];
             t->p[i] = (int16_t)clamp(pt_get(s, i), d->min, d->max);
         }
+        if (k == TRK_DRUM)                              /* (the RAND words: not values of the drum track) */
+            for (i = DRUM_RND_W0; i <= DRUM_RND_CK; i++)
+                t->p[i] = TP[i].def;
         if (!(p->rsv[0] & 0x40u) && !t->p[P_AMODE])
             t->p[P_AHOLD] = 0;                          /* (2.7) saved before 2.7: HOLD with the arp OFF did nothing then; it
                                                          * is KBD HOLD now, so it starts OFF (no note held by surprise) */

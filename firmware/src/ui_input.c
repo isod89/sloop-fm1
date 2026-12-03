@@ -480,6 +480,9 @@ UI_SMALL static void project_new(void)
     TDRUM->p[P_E0] = DRUM_DEFAULT_KIT;
     memset(drum_tune, 0, sizeof drum_tune);             /* (2.7) every drum sound as the kit has it */
     memset(drum_dec, 0, sizeof drum_dec);
+    memset(drum_rand, 0, sizeof drum_rand);               /* (RAND) no randomness */
+    memset(drum_rpit, 0, sizeof drum_rpit);
+    memset(drum_rvel, 0, sizeof drum_rvel);
     drum_mute = 0;                                      /* (2.6: the live mutes) */
     for (i = 0; i < G_COUNT; i++)
         if (i != G_SLOT && i != G_DRCH && i != G_SYNC && i != G_MIDI && i != G_ROUTE && (i < G_CH1 || i > G_CHOTH) &&
@@ -782,8 +785,8 @@ UI_SMALL static void layer_tap(uint32_t layer)
         break;
     case LY_ERASE:
     case LY_STEP:
-        if (on_drum_page()) {                             /* DRUMS: GRID -> KIT -> SOUND (2.7) */
-            drum_page = (uint8_t)((drum_page + 1u) % 3u);
+        if (on_drum_page()) {                             /* DRUMS: GRID -> KIT -> SOUND (2.7) -> RAND */
+            drum_page = (uint8_t)((drum_page + 1u) % DRUM_PAGES);
             ui.force = 1;
             break;
         }

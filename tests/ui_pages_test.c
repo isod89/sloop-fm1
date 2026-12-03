@@ -1344,7 +1344,25 @@ int main(int argc, char **argv)
             check(drum_lane == 3 && drum_tune[2] == 7 && song.g[G_DRLVL] == lv0 - 3, "sound: TUNE stops at +7; KNOB 1 the next sound, KNOB 4 the drums' level");
             song.g[G_DRLVL] = (int16_t)lv0;
             memset(drum_tune, 0, sizeof drum_tune), memset(drum_dec, 0, sizeof drum_dec);
-            encs[panel.enc[EN_SELECT]] = -1; frame();
+            /* the RAND page (SELECT right once more): a key picks the sound, KNOB 2 its RAND (right: more often turned
+             * over), KNOB 3 its PITCH, KNOB 4 its LEVEL randomness; SELECT stops there */
+            encs[panel.enc[EN_SELECT]] = 1; frame();
+            check(drum_page == 3, "DRUMS: SELECT right again: rand");
+            key(key_of_white(4)); frame();
+            encs[panel.enc[EN_K2]] = 4; frame();
+            encs[panel.enc[EN_K3]] = 2; frame();
+            encs[panel.enc[EN_K4]] = 9; frame();
+            check(drum_lane == 4 && drum_rand[4] == 4 && drum_rpit[4] == 2 && drum_rvel[4] == DRUM_RND_MAX && song.g[G_DRLVL] == lv0,
+                  "rand: a key picks its sound, KNOB 2 its RAND (57 %), KNOB 3 PITCH, KNOB 4 LEVEL (stops at the most)");
+            encs[panel.enc[EN_K2]] = 20; frame();
+            check(drum_rand[4] == DRUM_RAND_MAX, "rand: RAND stops at 100 %");
+            encs[panel.enc[EN_K2]] = -20; frame();
+            check(!drum_rand[4], "rand: RAND stops at OFF");
+            drum_rand[4] = 4; ui.force = 1; frame(); ppm("live-rand");
+            encs[panel.enc[EN_SELECT]] = 1; frame();
+            check(drum_page == 3, "DRUMS: SELECT right past rand: stays");
+            memset(drum_rand, 0, sizeof drum_rand), memset(drum_rpit, 0, sizeof drum_rpit), memset(drum_rvel, 0, sizeof drum_rvel);
+            encs[panel.enc[EN_SELECT]] = -2; frame();
             check(drum_page == 1, "DRUMS: SELECT left: kit");
         }
         encs[panel.enc[EN_SELECT]] = -1; frame();

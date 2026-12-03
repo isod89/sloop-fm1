@@ -175,6 +175,56 @@ int main(int argc,char **argv)
     }
     transport_req=2;events_block(CTL);song.rec=0;
     if(f)fclose(f);
+    /* the RAND page. RAND turns a lane's step over as it plays (as the DrumBrute Impact): a hit left out (its
+     * ratchets too), an empty step played at the normal level; RAND / 2 of the steps, RAND / 4 on the beats; only for
+     * a sound with a hit in the pattern, never a muted one. LEVEL spreads the velocity, PITCH the pitch; nothing random
+     * left after a hit; none set: every hit, as before */
+    {
+        uint32_t n,a0,played,vmin=127,vmax=0,lane=0,i;                 /* KICK */
+        int32_t r0=0,rmin=0x7fffffff,rmax=-0x7fffffff;
+#define RSTEP(idx) (TDRUM->seq_idx=(uint16_t)(idx),drum_step(TDRUM,&TDRUM->dstep[(idx)],0))
+#define NEWEST(f) ({uint32_t k_,b_=0;int32_t x_=-1;for(k_=0;k_<NDRUM;k_++)if(drums.v[k_].active&&drums.v[k_].age>=b_){b_=drums.v[k_].age;x_=(int32_t)drums.v[k_].f;}x_;})
+        host_tracks_init();memset(&drums,0,sizeof drums);drums.set=-2;TDRUM->p[P_E0]=0;
+        memset(TDRUM->dstep,0,sizeof TDRUM->dstep);TDRUM->p[P_SLEN]=16;drum_mute=0;
+        dstep_set(&TDRUM->dstep[0],lane,LV_NORM,0);                   /* a kick on step 1 only */
+        a0=drums.age;for(n=0;n<1000;n++){RSTEP(0);RSTEP(1);RSTEP(4);}
+        assert(drums.age-a0==1000);                                    /* (no RAND: its hit, nothing else) */
+        drum_rand[lane]=DRUM_RAND_MAX;                                 /* 100 % */
+        a0=drums.age;for(n=0;n<4000;n++){RSTEP(1);assert(drum_jit==0 && !drum_rnd_skip);}
+        played=drums.age-a0;assert(played>1800 && played<2200);        /* an empty step: played about 1 in 2 */
+        a0=drums.age;for(n=0;n<4000;n++)RSTEP(4);
+        played=drums.age-a0;assert(played>850 && played<1150);         /* an empty beat: about 1 in 4 */
+        for(n=0,played=0;n<4000;n++){
+            a0=drums.age;RSTEP(0);
+            if(drums.age!=a0)played++,assert(!drum_rnd_skip);else assert(drum_rnd_skip==1u);   /* (its ratchets: silent) */
+        }
+        assert(played>2800 && played<3200);                            /* its hit, a beat: left out about 1 in 4 */
+        drum_rand[lane]=4;                                             /* 57 % */
+        a0=drums.age;for(n=0;n<4000;n++)RSTEP(1);
+        played=drums.age-a0;assert(played>970 && played<1310);         /* (57 / 2 %) */
+        for(n=0;n<200;n++){RSTEP(1);if(NEWEST(age)>0&&drums.age==(uint32_t)NEWEST(age))assert(NEWEST(vel)==100);}   /* (added: NORM) */
+        drum_mute=1u<<lane;
+        a0=drums.age;for(n=0;n<1000;n++){RSTEP(0);RSTEP(1);}
+        assert(drums.age==a0);drum_mute=0;                             /* (muted: never added) */
+        drum_rand[lane]=0;drum_rand[5]=DRUM_RAND_MAX;                  /* a sound the pattern never plays */
+        a0=drums.age;for(n=0;n<1000;n++)RSTEP(1);
+        assert(drums.age==a0);drum_rand[5]=0;
+        drum_rvel[lane]=3;drum_rpit[lane]=3;
+        for(n=0;n<2000;n++){
+            uint32_t vel;int32_t rate;
+            RSTEP(0);assert(drum_jit==0);
+            vel=(uint32_t)NEWEST(vel);rate=NEWEST(s[5]);
+            if(vel<vmin)vmin=vel;if(vel>vmax)vmax=vel;
+            if(rate<rmin)rmin=rate;if(rate>rmax)rmax=rate;
+        }
+        assert(vmin>=100-45 && vmin<70 && vmax==127);                /* (NORM: 100, +- 45, at most 127) */
+        drum_rvel[lane]=drum_rpit[lane]=0;
+        RSTEP(0);r0=NEWEST(s[5]);
+        for(i=0;i<20;i++){RSTEP(0);assert(NEWEST(s[5])==r0);}          /* (no PITCH: one pitch) */
+        assert(rmin<r0 && rmax>r0 && rmax-rmin>r0/4);                  /* PITCH 4 semitones: the pitch wanders both ways */
+#undef RSTEP
+#undef NEWEST
+    }
     puts("drums: 16 lanes a step (levels, ratchets), the key / GM maps, every kit distinct, bounded audio and finite tails, metronome (OFF/REC/ON, accent), record: first note starts the loop, at once while playing, latency-compensated steps, free takes set the loop and tempo, arm follows the track PASS");
     return 0;
 }

@@ -287,6 +287,14 @@ Open it with **EDIT** or **SEQ** tapped on the TRACKS screen while the drum trac
 
 On the synthesised kits (808, 909… and your SYN1–4) DECAY shortens or lengthens the sound itself; on the sampled kits (ACOUSTIC … DUST, USR) it can only shorten it (a fade), +3 plays the sample as it is. **(2.8)** On the synthesised kits, TUNE also shapes the **brightness** of the tone-less sounds (closed hats, shakers, claps), which have no pitch to shift: lower it for a darker, duller hat, raise it for a crisper one. The settings are kept with the project and with each section A–D, so a section can have its own tuning; changing the kit keeps them, NEW sets them back to 0. A project from an older SLOOP opens with every sound as its kit has it.
 
+<a id="drum-rand"></a>**Rand page** — each of the 16 sounds made a little unpredictable, for beats that breathe. Play a key (or turn KNOB 1) to pick the sound: its pad is framed, and a sound with some randomness shows a small square. The randomness is drawn again on every step the pattern plays (ratchets included: a hit RAND leaves out leaves out its ratchets too); the pattern itself is never changed, and the keys you play live are never random.
+
+| KNOB 1 | KNOB 2 | KNOB 3 | KNOB 4 |
+| --- | --- | --- | --- |
+| **sound** (you hear it) | **rand**: OFF, 14 % … 100 %. As the DrumBrute Impact's Random, each step of the sound may be **turned over** as it plays: a hit is left out, or an empty step plays (at the normal level, no ratchet). About RAND / 2 of the steps, RAND / 4 on the beats (every 4th step), so the groove's backbone holds better; a sound with no hit in the pattern stays silent | **pitch**: how far each hit's pitch wanders, OFF, 25 cents, 1 semitone, 4 semitones (either way) | **level**: how far each hit's velocity wanders, OFF, ±12, ±25, ±45 |
+
+Kept with the project and with each section A–D; NEW sets them back to none. A project from an older SLOOP opens with no randomness. The DRUMS screen's title band now shows its four pages in a row (grid, kit, sound, rand), the one shown underlined; the kit's number stays in its square, its style in the header.
+
 While the song plays in song mode, the grid's hit and level knobs wait (*STOP THE SONG FIRST*).
 
 ---
