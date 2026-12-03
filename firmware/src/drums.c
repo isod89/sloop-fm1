@@ -104,6 +104,19 @@ static const uint8_t LANE_OF_GM[81 - 35 + 1] = {
 #define DRUM_DEC_MIN (-4)
 #define DRUM_DEC_MAX 3
 static int8_t drum_tune[DRUM_LANES], drum_dec[DRUM_LANES];
+/* the DRUMS screen's RAND page: each of the 16 sounds' RAND (0 off, 1..7: 14 .. 100 %), PITCH and LEVEL randomness
+ * (0 none .. 3 most: DRUM_RPIT16, DRUM_RVEL), drawn anew on each sequenced step / hit (seq.c drum_step, drum_rnd_hit;
+ * a key played live is never random). RAND turns a step over as it plays, as the DrumBrute Impact's Random does: a hit
+ * is left out, an empty step plays, about RAND / 2 of the steps, RAND / 4 on the beats (every 4th step), and only for
+ * a sound that has a hit in the pattern; the pattern itself is never changed. Kept with the project and each section
+ * (project.c drum_rnd_put) */
+#define DRUM_RAND_MAX 7
+#define DRUM_RND_MAX 3
+static const uint8_t DRUM_RAND_PCT[8] = {0, 14, 29, 43, 57, 71, 86, 100};
+static const uint8_t DRUM_RPIT16[4] = {0, 4, 16, 64};   /* +- 1/16 semitones: none, 25 cents, 1, 4 semitones */
+static const uint8_t DRUM_RVEL[4] = {0, 12, 25, 45};    /* +- velocity */
+static uint8_t drum_rand[DRUM_LANES], drum_rpit[DRUM_LANES], drum_rvel[DRUM_LANES];
+static int16_t drum_jit;                                /* the hit being started: its random 1/16 semitones (else 0) */
 static const uint8_t DK_SMP[4] = {47, 60, 74, 87};   /* a sample's DECAY -4 .. -1: -60 dB in 60, 120, 250, 500 ms */
 #define DRUM_CLICK(n) ((n) == 76u || (n) == 77u)    /* (the click's wood block: no lane, never tuned) */
 static uint32_t lane_of_note(uint32_t note);
@@ -269,7 +282,7 @@ static void __attribute__((noinline)) drum_synth_on(uint32_t note, uint32_t vel,
     {
         uint32_t ln = lane_of_note(note);
         tweak = tweak && !DRUM_CLICK(note);
-        ds_on(&drums.ds[i], snd, crush, note, vel, tweak ? drum_tune[ln] * 16 : 0, tweak ? (uint32_t)(drum_dec[ln] + 4) : 4u);
+        ds_on(&drums.ds[i], snd, crush, note, vel, tweak ? drum_tune[ln] * 16 + drum_jit : 0, tweak ? (uint32_t)(drum_dec[ln] + 4) : 4u);
     }
 }
 /* the editor's audition (editor_dsyn.c DSYN_PLAY): queued, played by the audio ISR (drum_audition_poll) */
@@ -363,7 +376,7 @@ static void drum_on(uint32_t note, uint32_t vel)
         drums.env[vi] = 32767;
         drums.denv[vi] = 32767;                     /* (2.7) DECAY below 0: a fade to -60 dB in 60 .. 500 ms (DK_SMP) */
         drums.dk[vi] = tw && drum_dec[ln] < 0 ? DECAY_K[DK_SMP[drum_dec[ln] + 4]] : 0u;
-        shift = shift * 16 + (tw ? drum_tune[ln] * 16 : 0);    /* (2.7) TUNE: the sound's semitones */
+        shift = shift * 16 + (tw ? drum_tune[ln] * 16 + drum_jit : 0);   /* (2.7) TUNE: the sound's semitones (+ RAND) */
         if (shift) {
             const smp_zone_t *z = drum_zone_of(v);
             v->s[5] = (int32_t)((pow2_q16(clamp((int32_t)note * 16 + shift - z->root16, -1536, 2047)) >> 8) * (z->rate >> 8));

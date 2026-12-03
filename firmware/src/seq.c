@@ -2741,16 +2741,61 @@ static void seq_step(track_t *t, const step_t *s, uint32_t slen, uint32_t skip)
     t->seq_hold = !s->rat && ((s->flags & SF_SLIDE) != 0 || next_tie);   /* next step a TIE: keep the notes to it */
 }
 
-/* play one drum step: each lane a hit (skip: lanes already played by live recording, or rolling) */
+/* the DRUMS screen's RAND page (drums.c drum_rand ..): the lanes whose hit RAND left out in the playing step (their
+ * ratchets stay silent too), and the generator */
+static uint16_t drum_rnd_skip;
+static int32_t drum_rng = 0x2F6B1C35;
+static uint32_t drum_rnd(uint32_t n) { return (uint32_t)(((uint64_t)noise32(&drum_rng) * n) >> 32); }   /* 0 .. n-1 */
+/* a sequenced hit of lane l at velocity vel, with its PITCH and LEVEL randomness (MIDI out: the same velocity) */
+static void drum_rnd_hit(track_t *t, uint32_t l, uint32_t vel)
+{
+    uint32_t rp = DRUM_RPIT16[drum_rpit[l] & 3u], rv = DRUM_RVEL[drum_rvel[l] & 3u];
+    if (rv)
+        vel = (uint32_t)clamp((int32_t)vel + (int32_t)drum_rnd(2u * rv + 1u) - (int32_t)rv, 1, 127);
+    drum_jit = (int16_t)(rp ? (int32_t)drum_rnd(2u * rp + 1u) - (int32_t)rp : 0);
+    trk_note_on(t, LANE_NOTE[l], vel);
+    drum_jit = 0;
+    seq_out_on(t, LANE_NOTE[l], vel);
+}
+
+/* the lanes RAND may turn over: RAND set, and a hit somewhere in the pattern's length (a sound the pattern never
+ * plays stays silent, as on the DrumBrute Impact) */
+static uint32_t drum_rand_lanes(const track_t *t)
+{
+    uint32_t l, i, len, want = 0, has = 0;
+    for (l = 0; l < DRUM_LANES; l++)
+        if (drum_rand[l])
+            want |= 1u << l;
+    if (!want)
+        return 0;
+    len = trk_len(t) < NSTEP ? trk_len(t) : NSTEP;
+    for (i = 0; i < len && (has & want) != want; i++)
+        has |= dstep_mask(&t->dstep[i]);
+    return want & has;
+}
+
+/* play one drum step: each lane a hit (skip: lanes already played by live recording, or rolling). RAND (RAND page)
+ * turns a lane's step over: its hit left out (its ratchets too), or an empty step played (at the normal level, no
+ * ratchet); RAND / 2 of the steps, RAND / 4 on the beats (every 4th step: the groove's backbone holds better) */
 static void drum_step(track_t *t, const dstep_t *s, uint32_t skip)
 {
-    uint32_t l, m = dstep_mask(s) & ~skip & ~roll_lanes(t) & ~(uint32_t)drum_mute;
+    uint32_t l, on = dstep_mask(s), r = drum_rand_lanes(t), beat = !(t->seq_idx & 3u);
+    uint32_t m = (on | r) & ~skip & ~roll_lanes(t) & ~(uint32_t)drum_mute;
     seq_out_track_off(t);                           /* the last step's hits end here */
-    for (l = 0; m; l++, m >>= 1)
-        if (m & 1u) {
-            trk_note_on(t, LANE_NOTE[l], lvl_vel(dstep_lvl(s, l), 100));
-            seq_out_on(t, LANE_NOTE[l], lvl_vel(dstep_lvl(s, l), 100));
+    drum_rnd_skip = 0;
+    for (l = 0; m; l++, m >>= 1) {
+        uint32_t hit = (on >> l) & 1u;
+        if (!(m & 1u))
+            continue;
+        if (((r >> l) & 1u) && drum_rnd(beat ? 400u : 200u) < DRUM_RAND_PCT[drum_rand[l] & 7u])
+            hit ^= 1u;
+        if (!hit) {
+            if ((on >> l) & 1u)
+                drum_rnd_skip |= (uint16_t)(1u << l);
+            continue;
         }
+        drum_rnd_hit(t, l, lvl_vel((on >> l) & 1u ? dstep_lvl(s, l) : LV_NORM, 100));
+    }
 }
 
 /* ratchets: the further hits of the playing step's notes / lanes, each at its share of the step */
@@ -2761,7 +2806,7 @@ static void seq_ratchets(track_t *t, uint32_t into, uint32_t slen)
         return;                                     /* (its condition failed: no hit at all) */
     if (is_drum(t)) {
         const dstep_t *s = &t->dstep[t->seq_idx % NSTEP];
-        uint32_t m = dstep_mask(s) & ~roll_lanes(t) & ~(uint32_t)drum_mute;
+        uint32_t m = dstep_mask(s) & ~roll_lanes(t) & ~(uint32_t)drum_mute & ~(uint32_t)drum_rnd_skip;
         for (i = 0; m; i++, m >>= 1) {
             uint32_t hits = 1u + dstep_rat(s, i), h, done;
             if (!(m & 1u) || hits == 1u)
@@ -2770,8 +2815,7 @@ static void seq_ratchets(track_t *t, uint32_t into, uint32_t slen)
             done = (t->rat_lanes >> (2u * i)) & 3u;
             if (h > done && h < hits) {
                 t->rat_lanes = (t->rat_lanes & ~(3u << (2u * i))) | h << (2u * i);
-                trk_note_on(t, LANE_NOTE[i], lvl_vel(dstep_lvl(s, i), 100));
-                seq_out_on(t, LANE_NOTE[i], lvl_vel(dstep_lvl(s, i), 100));
+                drum_rnd_hit(t, i, lvl_vel(dstep_lvl(s, i), 100));
             }
         }
         return;

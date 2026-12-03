@@ -448,6 +448,29 @@ int main(void)
         memset(drum_tune, 0, sizeof drum_tune), memset(drum_dec, 0, sizeof drum_dec);
         bad += check("2.7 drum SOUND page: TUNE and DECAY of the 16 sounds kept in a project and a section; an older one: none", ok);
     }
+    {   /* the drum RAND page: RAND, PITCH and LEVEL randomness of the 16 sounds (the drum track's free ATK .. ED SHP, a
+         * check in its LFO RATE); a project saved before (no check): none; the drum track's own values there: defaults */
+        uint32_t l;
+        int ok;
+        for (l = 0; l < DRUM_LANES; l++)
+            drum_rand[l] = (uint8_t)(l * 3u % 8u), drum_rpit[l] = (uint8_t)(l % 4u), drum_rvel[l] = (uint8_t)(l * 7u % 4u);
+        drum_tune[5] = -3;
+        proj_capture(&q2);
+        memset(drum_rand, 0, sizeof drum_rand), memset(drum_rpit, 0, sizeof drum_rpit), memset(drum_rvel, 0, sizeof drum_rvel);
+        proj_apply(&q2, 0);                        /* (a section) */
+        ok = drum_tune[5] == -3;
+        for (l = 0; l < DRUM_LANES; l++)
+            ok &= drum_rand[l] == l * 3u % 8u && drum_rpit[l] == l % 4u && drum_rvel[l] == l * 7u % 4u;
+        for (l = DRUM_RND_W0; l <= DRUM_RND_CK; l++)
+            ok &= TDRUM->p[l] == TP[l].def;
+        q2.t[TRK_DRUM].p[DRUM_RND_CK] = TP[DRUM_RND_CK].def;   /* (as an older SLOOP saves it) */
+        proj_apply(&q2, 1);
+        for (l = 0; l < DRUM_LANES; l++)
+            ok &= !drum_rand[l] && !drum_rpit[l] && !drum_rvel[l];
+        ok &= drum_tune[5] == -3;                  /* (TUNE and DECAY: their own check) */
+        drum_tune[5] = 0;
+        bad += check("drum RAND page: RAND, PITCH, LEVEL of the 16 sounds kept in a project and a section; an older one: none", ok);
+    }
     {   /* what format 6 packs in fewer bits holds every value: the byte parameters (P_ITYPE .. P_LPOL: 0..255), TEXTURE's
          * SRC (4 bits), WHEN and DUCK (1), RATE (a byte), LEVEL and TONE + 64 (7 bits each) */
         uint32_t k;
