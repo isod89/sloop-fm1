@@ -122,6 +122,10 @@ UI_SMALL static uint32_t keys_lit(void)
         }
         if (is_drum(t))
             m |= 1u << drum_black_key(pen_lane);       /* (2.7.1) the black key of the sound the steps are for */
+        else if (seq_scale_keys && !song.rec)           /* SCALE KEYS: the keys that play the scale */
+            for (i = 0; i < SK_KEYS; i++)
+                if (kb_scale_key(t, SK_KEY[i]) != KB_SILENT)
+                    m |= 1u << SK_KEY[i];
         return m | fm1_in.notes;
     }
     case LY_SCALE:                                 /* the keys in the scale; the root blinks */

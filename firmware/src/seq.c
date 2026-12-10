@@ -49,6 +49,8 @@ static int8_t kb_oct[27];                   /* the octave buttons when the key w
 static uint8_t last_note = 60;
 static uint8_t pen_n = 1, pen_note[4] = {60};   /* the last chord / note played: the SEQ layer writes it */
 static uint8_t pen_lane;                       /* the last drum lane played: the SEQ layer's lane */
+static uint8_t seq_scale_keys;                 /* menu SEQ > SCALE KEYS: 1 = in the SEQ layer, the black keys the layer leaves unused play the
+                                                * track's scale (kb_scale_key); OFF by default, not saved */
 /* SLOOP 2.6: the MIDI keyboard's notes. mi_pen: the notes held on the selected track (its pen, as the keys: the notes
  * down together are a chord). step_in_q: every synth note-on / note-off from MIDI, note | on << 7 | track << 8, for the
  * STEP page's entry (ui_input.c midi_entry): the audio side writes, the UI reads; a full queue drops and says so */
@@ -234,19 +236,59 @@ static uint32_t kb_pitch(const track_t *t, uint32_t k, int32_t oct)
     }
     return (uint32_t)clamp(n + 12 * oct + t->p[P_TRANS], 0, 127);
 }
+static int kb_gm_kit(const track_t *t)             /* GM KIT: lowest key = kick (C2), no scale */
+{
+    return ENGINES[t->eng_req % NENGINES] == &ENG_SAMPLE && drum_set() >= 0 &&   /* (the engine it switches to) */
+           (uint32_t)t->p[P_E0] % SMP_NSETS == (uint32_t)drum_set();
+}
+static int kb_slice(const track_t *t)              /* SLICE: lowest key = slice 0 (C4 + ROOT), no scale */
+{
+#if FELUCCA_SLICE
+    return ENGINES[t->eng_req % NENGINES] == &ENG_SLICE;
+#else
+    (void)t;
+    return 0;
+#endif
+}
 /* key k -> note on track t (KB_SILENT: none) */
 static uint32_t kb_map(const track_t *t, uint32_t k)
 {
     if (is_drum(t))
         return LANE_NOTE[lane_of_key(k)];
-    if (ENGINES[t->eng_req % NENGINES] == &ENG_SAMPLE && drum_set() >= 0 &&   /* (the engine it switches to) */
-        (uint32_t)t->p[P_E0] % SMP_NSETS == (uint32_t)drum_set())   /* GM KIT: lowest key = kick (C2), no scale */
+    if (kb_gm_kit(t))
         return (uint32_t)clamp(36 + 12 * song.octave + (int32_t)k, 0, 127);
 #if FELUCCA_SLICE
-    if (ENGINES[t->eng_req % NENGINES] == &ENG_SLICE)   /* SLICE: lowest key = slice 0 (C4 + ROOT), no scale */
+    if (kb_slice(t))
         return (uint32_t)clamp(SLC_BASE + t->p[P_ROOT] + 12 * song.octave + (int32_t)k, 0, 127);
 #endif
     return kb_pitch(t, k, song.octave);
+}
+
+/* SCALE KEYS (menu SEQ): in the SEQ layer a synth track's black keys that the layer leaves unused (the page keys, keys 1 3 5 8,
+ * and the drum track's sound keys are untouched) play the degrees of the track's scale, in the octave the octave buttons
+ * are at, through the same path as a played note: it sounds, goes out on MIDI and becomes the note the next step is set with.
+ * A scale of 7 or fewer notes sits centred on the seven keys, a longer one gives its first seven. */
+enum { SK_KEYS = 7 };
+static const uint8_t SK_KEY[SK_KEYS] = {10, 13, 15, 17, 20, 22, 25};
+static uint32_t kb_scale_key(const track_t *t, uint32_t k)   /* its note (KB_SILENT: none) */
+{
+    uint32_t mask = scale_mask(t), count = 0, slot = 0, i;
+    int32_t degree;
+    if (is_drum(t) || kb_gm_kit(t) || kb_slice(t))
+        return KB_SILENT;
+    while (slot < SK_KEYS && SK_KEY[slot] != k)
+        slot++;
+    if (slot == SK_KEYS)
+        return KB_SILENT;
+    for (i = 0; i < 12u; i++)
+        count += (mask >> i) & 1u;
+    degree = (int32_t)slot - (int32_t)(count < SK_KEYS ? (SK_KEYS - count) / 2u : 0u);
+    if (degree < 0 || (uint32_t)degree >= count)
+        return KB_SILENT;
+    for (i = 0; i < 12u; i++)
+        if (((mask >> i) & 1u) && !degree--)
+            break;
+    return (uint32_t)clamp(60 + t->p[P_ROOT] + 12 * song.octave + (int32_t)i + t->p[P_TRANS], 0, 127);
 }
 
 /* chord mode (P_CHORD): the chord of the scale built on note n (in the scale; CHR: minor), into c[];
@@ -2197,10 +2239,12 @@ static void key_down(uint32_t k)
 {
     uint32_t layer = layer_now(), sel = song.sel % NTRK, i, mc;
     track_t *t = &trk[sel];
+    /* SCALE KEYS: a scale key of the SEQ layer plays as a note (not while a track records or is armed) */
+    uint32_t pre = layer == LY_STEP && seq_scale_keys && !song.rec ? kb_scale_key(t, k) : KB_SILENT;
     kb_kind[k] = KS_NONE;
     kb_trk[k] = (uint8_t)sel;
     kb_n[k] = 0;
-    switch (layer) {
+    switch (pre != KB_SILENT ? LY_PLAY : layer) {
     case LY_FX: {                                     /* FX held: the keys pick a punch-in effect (white and black) */
         int32_t fx = punch_fx_of_key(k);
         kb_kind[k] = KS_FX;
@@ -2276,7 +2320,7 @@ static void key_down(uint32_t k)
         return;
     }
     {
-        uint32_t n = kb_map(t, k);
+        uint32_t n = pre != KB_SILENT ? pre : kb_map(t, k);
         if (n == KB_SILENT) {
             if (t->p[P_CHORD] && layer == LY_PLAY && chord_mod_of_key(k)) {   /* CHORD+: a modifier key */
                 kb_kind[k] = KS_MOD;
