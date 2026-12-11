@@ -41,6 +41,8 @@ UI_SMALL static void layers_init(void)
     uint32_t l;
     for (l = LY_FX; l < LY_COUNT; l++)
         ly_bit[l] = 1u << panel.btn[LAYER_BTN[l]];
+    omni_mod_bit[0] = 1u << panel.btn[B_ENV];
+    omni_mod_bit[1] = 1u << panel.btn[B_LFO];
     dyn_bit[0] = 1u << panel.btn[B_OCTDN];
     dyn_bit[1] = 1u << panel.btn[B_OCTUP];
     ft_btn_mask = 1u << panel.btn[B_REC];
@@ -548,7 +550,7 @@ UI_SMALL static void layer_knobs(uint32_t layer)
         case LY_SCALE:
             if (k == 0u) {
                 if (!is_drum(t))
-                    t->p[P_CHORD] = (int16_t)clamp(t->p[P_CHORD] + s, 0, 5);
+                    t->p[P_CHORD] = (int16_t)clamp(t->p[P_CHORD] + s, 0, OMNI_FIRST + NPART - 1);
             } else if (k == 1u) {
                 uint32_t i;
                 int16_t v = (int16_t)clamp(trk[0].p[P_SCALE] + s, 0, NSCALES - 1);
@@ -924,7 +926,12 @@ UI_SMALL static void layer_screen_draw(void)
         te_lower(sub + str_len(sub), N_SCALE[clamp(trk[0].p[P_SCALE], 0, NSCALES - 1)], 8);
         for (i = 0; i < 16u; i++) {
             uint32_t k = key_of_white(i), pc = (53u + k) % 12u, in = (mask >> ((pc + 12u - root) % 12u)) & 1u;
-            if (!is_drum(t) && t->p[P_CHORD]) {       /* chord mode: the chord this key plays (the i chord lit) */
+            if (omni_on(t)) {                          /* OMNI: the strings' notes */
+                uint32_t n = omni_string(i, omni_root, omni_type, omni_harp(t)->p[P_TRANS], song.octave);
+                str_cpy(tl[i].lab, N_NOTE[n % 12u], 8);
+                pc = n % 12u;
+                in = 1;
+            } else if (!is_drum(t) && t->p[P_CHORD]) { /* chord mode: the chord this key plays (the i chord lit) */
                 uint8_t c[4];
                 uint32_t n = kb_map(t, k), m;
                 if (n != KB_SILENT && (m = chord_notes(t, n, c)) != 0u) {
@@ -944,13 +951,13 @@ UI_SMALL static void layer_screen_draw(void)
             tl[i].fg = pc == root ? C_BLACK : in ? C_WHITE : TE_G2;
         }
         lab[0] = "chord", lab[1] = "scale", lab[2] = "keys", lab[3] = "transp";
-        te_lower(v[0], N_CHORD[clamp(t->p[P_CHORD], 0, 5)], 8);
+        te_lower(v[0], N_CHORD[clamp(t->p[P_CHORD], 0, OMNI_FIRST + NPART - 1)], 8);
         te_lower(v[1], N_SCALE[clamp(trk[0].p[P_SCALE], 0, NSCALES - 1)], 8);
         te_lower(v[2], N_QUANT[clamp(t->p[P_QUANT], 0, 2)], 8);
         fmt_int(v[3], t->p[P_TRANS]);
         if (is_drum(t))
             v[0][0] = v[2][0] = v[3][0] = 0;
-        ratio[0] = t->p[P_CHORD] * 200;
+        ratio[0] = t->p[P_CHORD] * 125;
         ratio[1] = trk[0].p[P_SCALE] * 1000 / (NSCALES - 1);
         ratio[2] = t->p[P_QUANT] * 500;
         ratio[3] = (t->p[P_TRANS] + 24) * 1000 / 48;

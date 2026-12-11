@@ -3,7 +3,7 @@
 /* Felucca user interface. Four columns map to KNOB 1..4. Rendering is lazy:
  * every element remembers what it last drew and is redrawn only on change. */
 #ifndef FELUCCA_VERSION
-#define FELUCCA_VERSION "SLOOP 2.8.5"  /* the beat machine firmware for the FM-1 (based on Felucca) */
+#define FELUCCA_VERSION "SLOOP 2.8.5 OM"  /* SLOOP + WAVE + OMNI (based on Felucca) */
 #endif
 static void project_save(uint32_t slot);
 static void arrangement_save(void);
@@ -758,6 +758,11 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_FX, ENGI_NOISE, "VINYL"}, {BK_FX, ENGI_NOISE, "HISS"}, {BK_FX, ENGI_NOISE, "RISER"},
     {BK_FX, ENGI_NOISE, "NZ SNARE"}, {BK_FX, ENGI_NOISE, "BITCRUSH"}, {BK_FX, ENGI_NOISE, "RADIO"},
     {BK_FX, 3, "CHIP NOISE"},
+    /* WAVE, the wavetable engine (eng_wave.c), and the two sounds made for OMNI mode */
+    {BK_PAD, ENGI_WAVE, "WT MORPH"}, {BK_PAD, ENGI_WAVE, "WT SMEAR"}, {BK_LEAD, ENGI_WAVE, "WT SYNC"},
+    {BK_BASS, ENGI_WAVE, "WT BEND BASS"}, {BK_LEAD, ENGI_WAVE, "WT FOLD"}, {BK_PLUCK, ENGI_WAVE, "WT PLUCK"},
+    {BK_PAD, ENGI_WAVE, "WT FORMANT"}, {BK_KEYS, ENGI_WAVE, "WT PW KEYS"}, {BK_LEAD, ENGI_WAVE, "WT DIGI"},
+    {BK_PLUCK, ENGI_WAVE, "OMNI HARP"}, {BK_ORGAN, ENGI_WAVE, "OMNI ORGAN"},
 #if FELUCCA_SLICE
     {BK_FX, ENGI_SLICE, "BREAK 16"}, {BK_FX, ENGI_SLICE, "CHOP 8"}, {BK_FX, ENGI_SLICE, "REVERSE"},
     {BK_FX, ENGI_SLICE, "USR SLICE"},

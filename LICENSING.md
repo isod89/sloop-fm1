@@ -44,6 +44,8 @@ assets, is entirely governed by the GPL.
 
 | What | Licence | Where |
 | --- | --- | --- |
+| Vital by Matt Tytel (<https://github.com/mtytel/vital>): the WAVE engine's warp maths, and the shapes, wave fold and spectral morphs of its table generator, rewritten for this chip. No Vital presets or factory content. The name Vital is its author's; this firmware is not Vital | GPL-3.0-or-later | `firmware/src/eng_wave.c`, `tools/gen_wavetables.py` |
+| FoMni by Charles Vestal (<https://github.com/charlesvestal/fm1-fomni>): OMNI mode's chord button layout and strum plate voicing | GPL-3.0-only | `firmware/src/omni.c` |
 | Instrument and drum samples (Versilian Studios VSCO-2 CE, VCSL; Sonic Pi: SCRCH) | CC0 1.0 | `assets/samples-cc0/`, provenance in `ATTRIBUTION.txt` there |
 | Terminus font 8x16: the FM-1's screen (Terminus Bold, ter-u16b, SLOOP 2.6), and the web editor's font (the regular ter-u16n; `tools/gen_webfont.py` makes it a TrueType font inlined in `web/editor.html`) | SIL OFL 1.1 | `assets/fonts/ter-u16b.bdf`, `assets/fonts/ter-u16n.bdf`, `assets/fonts/Terminus-LICENSE.txt` |
 | Fukiai icon font (Hügelton Instruments), web editor only | MIT | `web/fukiai.ttf`, `web/FUKIAI-LICENSE.txt` |

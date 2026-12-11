@@ -41,6 +41,7 @@ static const uint16_t SCALE_MASK[] = {
 #define SEQ_NONE 0xFFFFFFFFu
 
 #define KB_SILENT 255u
+#include "omni.c"      /* OMNI keyboard mode (chord harp) */
 static uint32_t kb_prev;
 /* per key: what its press started, so its release ends the same (whatever the layer or track is now) */
 enum { KS_NONE, KS_NOTE, KS_DRUM, KS_ROLL, KS_ERASE, KS_FX, KS_UI, KS_MOD };   /* KS_MOD: a chord modifier (2.4) */
@@ -982,7 +983,7 @@ UI_SMALL static void rec_hold(track_t *t, uint32_t idx, uint32_t len, uint32_t a
     step_t *s;
     if (!t->rh_n)
         return;
-    if (!((song.rec >> trk_index(t)) & 1u) || t->rh_ties + 1u >= len) {
+    if (!rec_armed(t) || t->rh_ties + 1u >= len) {
         t->rh_n = 0;                                /* disarmed, or the whole pattern is this note */
         return;
     }
@@ -1683,7 +1684,7 @@ static void arp_play(track_t *t, uint32_t n)
 {
     trk_note_on(t, n, 100);
     seq_out_on(t, n, 100);
-    if (((song.rec >> trk_index(t)) & 1u) && song.playing)
+    if (rec_armed(t) && song.playing)
         rec_note(t, n, 100, 0, 0);
 }
 
@@ -1775,9 +1776,9 @@ static void arp_tick(track_t *t, uint32_t adv)
  * note is the downbeat (the transport starts, recording on) */
 static void arm_start(track_t *t)
 {
-    if (!rec_wait || t != TSEL || song.playing || ci_on)
+    if (!rec_wait || (t != TSEL && !(omni_on(TSEL) && t == omni_harp(TSEL))) || song.playing || ci_on)
         return;
-    if (project_empty() && !rec_tempo) {
+    if (project_empty() && !rec_tempo && !omni_on(TSEL)) {
         ft_start(t);                              /* the first take sets the loop and the tempo */
     } else if (rec_count) {
         return;                                   /* COUNT: PLAY counts in; a note only sounds */
@@ -1919,14 +1920,14 @@ static void input_on(track_t *t, uint32_t note, uint32_t vel)
         arp_add(t, note);                         /* (the arp records the notes it plays) */
         return;
     }
-    if (t->p[P_VOICE] != V_POLY && (((song.rec >> trk_index(t)) & 1u) || (ft_on && ft_trk == trk_index(t)))) {   /* (2.8.3) one
+    if (t->p[P_VOICE] != V_POLY && (rec_armed(t) || (ft_on && ft_trk == trk_index(t)))) {   /* (2.8.3) one
                                                   * note at a time (recording, or a free take): say so */
         const uint32_t *h = live_held[trk_index(t) % NTRK];
         if (h[0] | h[1] | h[2] | h[3])
             mono_hint = 1;
     }
     live_set(t, note, 1);                         /* (2.8.3) held by its key: the sequencer leaves it alone */
-    if (((song.rec >> trk_index(t)) & 1u) && song.playing)
+    if (rec_armed(t) && song.playing)
         rec_note(t, note, vel, 0, 1);
     if (in_chord)                                 /* a chord from the keys: maybe strummed (voice.c) */
         trk_note_chord(t, in_chord, in_chord_n, in_chord_i, vel);
@@ -2015,7 +2016,7 @@ static void roll_hit(uint32_t r)
     track_t *t = &trk[roll[r].trk % NTRK];
     uint32_t u = BEAT_U / roll_den(), su = div_units((uint32_t)t->p[P_SDIV]);
     uint32_t hits = su / u, rat = hits > 4u ? 3u : hits > 1u ? hits - 1u : 0u;
-    uint32_t armed = ((song.rec >> trk_index(t)) & 1u) && song.playing, later, abs = 0, rec = 0;
+    uint32_t armed = rec_armed(t) && song.playing, later, abs = 0, rec = 0;
     if (armed) {                                     /* one recorded hit a step: the ratchet does the rest */
         abs = rec_target(t, &later);
         rec = abs != roll[r].rec_abs;
@@ -2133,7 +2134,7 @@ static void chord_revoice(uint32_t sel)
     for (k = 0; k < 27u; k++) {
         uint8_t nw[4];
         uint32_t nn;
-        if (kb_kind[k] != KS_NOTE || kb_trk[k] != sel || !t->p[P_CHORD] || is_drum(t))
+        if (kb_kind[k] != KS_NOTE || kb_trk[k] != sel || !t->p[P_CHORD] || is_drum(t) || omni_on(t))
             continue;
         nn = chord_play_notes(t, kb_root[k], mods, nw);
         for (i = 0; i < kb_n[k]; i++) {             /* the notes it loses */
@@ -2193,6 +2194,76 @@ static void midi_fx(uint32_t note, int on)
     }
 }
 
+/* release what key k holds as notes (key up, or the next chord button taking over) */
+static void key_notes_off(uint32_t k)
+{
+    uint32_t i, j, mc = trk_midi_ch(kb_trk[k] % NTRK), ck = omni_chord_key;
+    track_t *t = &trk[kb_trk[k] % NTRK];
+    for (i = 0; i < kb_n[k]; i++) {
+        uint32_t n = kb_nt[k][i];
+        if (ck && ck != k + 1u && omni_on(t)) {     /* a string on the chord's own track: not the held chord's note */
+            for (j = 0; j < kb_n[ck - 1u] && kb_nt[ck - 1u][j] != n; j++)
+                ;
+            if (j < kb_n[ck - 1u] && kb_trk[ck - 1u] == kb_trk[k])
+                continue;
+        }
+        input_off(t, n);
+        if (kh_on(t) && kh_has(t, n)) {             /* (2.7) KBD HOLD: its MIDI note-off waits with it */
+            kh_mo[kb_trk[k] % NTRK][(n >> 5) & 3u] |= 1u << (n & 31u);
+            kh_mc[kb_trk[k] % NTRK] = (uint8_t)mc;
+        } else {
+            midi_out_note(mc, n, 0);
+        }
+    }
+    if (ck == k + 1u)
+        omni_chord_key = 0;
+}
+
+/* OMNI: a chord button or a string (layer LY_PLAY or LY_ROLL) */
+static void omni_key_down(uint32_t k, uint32_t sel, uint32_t layer)
+{
+    track_t *dst;
+    uint8_t c[4];
+    uint32_t i, mc, n, chord = omni_pad_of_key(k) >= 0;
+    if (chord && omni_chord_key) {                  /* one chord at a time, as on the Omnichord */
+        uint32_t old = omni_chord_key - 1u;
+        key_notes_off(old);
+        kb_kind[old] = KS_NONE;
+    }
+    n = omni_key_notes(&trk[sel], k, fm1_in.buttons, 1, c, &dst);
+    if (!n)
+        return;
+    kb_trk[k] = (uint8_t)(dst - trk);
+    if (layer == LY_ROLL && !chord) {               /* ARP + a string: note repeat */
+        kb_kind[k] = KS_ROLL;
+        kb_nt[k][0] = c[0];
+        kb_n[k] = 1;
+        roll_start(k, dst, c[0], LV_NORM);
+        return;
+    }
+    kb_kind[k] = KS_NOTE;
+    kb_root[k] = c[0];
+    kb_oct[k] = (int8_t)song.octave;
+    kb_n[k] = (uint8_t)n;
+    memcpy(kb_nt[k], c, n);
+    mc = trk_midi_ch(kb_trk[k]);
+    in_key = 0;                                     /* (the arp keeps these notes as they are: no scale) */
+    for (i = 0; i < n; i++) {
+        in_chord = n > 1u ? kb_nt[k] : 0;           /* (the track's STRUM applies to the chord) */
+        in_chord_n = n;
+        in_chord_i = i;
+        input_on(dst, c[i], 100);
+        in_chord = 0;
+        midi_out_note(mc, c[i], 100u);
+    }
+    if (chord) {
+        omni_chord_key = (uint8_t)(k + 1u);
+        pen_n = 0;                                  /* the SEQ layer's pen: this chord */
+        for (i = 0; i < n && i < 4u; i++)
+            pen_note[pen_n++] = c[i];
+    }
+}
+
 static void key_down(uint32_t k)
 {
     uint32_t layer = layer_now(), sel = song.sel % NTRK, i, mc;
@@ -2227,6 +2298,27 @@ static void key_down(uint32_t k)
             drum_mute ^= (uint16_t)(1u << lane_of_key(k));
             return;
         }
+        if (omni_on(t)) {                             /* OMNI: erase what the key would play, where it plays it */
+            track_t *dst;
+            uint32_t n = omni_key_notes(t, k, fm1_in.buttons, 0, kb_nt[k], &dst);
+            uint32_t di = (uint32_t)(dst - trk);
+            if (!n)
+                return;
+            kb_kind[k] = KS_ERASE;
+            kb_trk[k] = (uint8_t)di;
+            kb_n[k] = (uint8_t)n;
+            if (!erasing(dst) || er_trk != di)
+                undo_erase_sess = (undo_sess += 4u) | 2u;
+            if (er_trk != di) {
+                er_lanes = 0;
+                er_notes[0] = er_notes[1] = er_notes[2] = er_notes[3] = 0;
+                er_trk = (uint8_t)di;
+            }
+            for (i = 0; i < n; i++)
+                er_notes[(kb_nt[k][i] >> 5) & 3u] |= 1u << (kb_nt[k][i] & 31u);
+            erase_now(dst);
+            return;
+        }
         kb_kind[k] = KS_ERASE;
         if (!erasing(t) || er_trk != sel)
             undo_erase_sess = (undo_sess += 4u) | 2u;  /* a new erase: one undo */
@@ -2258,6 +2350,10 @@ static void key_down(uint32_t k)
         kb_kind[k] = KS_UI;
         kb_nt[k][0] = (uint8_t)KB_GRID;
         lk_push(KB_GRID, k, 1);
+        return;
+    }
+    if (omni_on(t)) {
+        omni_key_down(k, sel, layer);
         return;
     }
     if (is_drum(t)) {                                 /* the drum track: the key's lane */
@@ -2350,17 +2446,7 @@ static void key_up(uint32_t k)
                 roll_end(i);
         return;
     case KS_NOTE:
-        mc = trk_midi_ch(kb_trk[k] % NTRK);
-        for (i = 0; i < kb_n[k]; i++) {
-            uint32_t n = kb_nt[k][i];
-            input_off(t, n);
-            if (kh_on(t) && kh_has(t, n)) {         /* (2.7) KBD HOLD: its MIDI note-off waits with it */
-                kh_mo[kb_trk[k] % NTRK][(n >> 5) & 3u] |= 1u << (n & 31u);
-                kh_mc[kb_trk[k] % NTRK] = (uint8_t)mc;
-            } else {
-                midi_out_note(mc, n, 0);
-            }
-        }
+        key_notes_off(k);
         return;
     case KS_DRUM:
         if (ft_on && ft_trk == TRK_DRUM)
@@ -3065,7 +3151,7 @@ static uint32_t cc74_slot(const engine_t *e)      /* 0..7, or 8: none */
 {
     static const struct { const char *name; uint8_t slot; } T[] = {
         {"ANALOG", 4}, {"PHASE", 2}, {"LOFI", 7}, {"SAMPLE", 4}, {"TRIO", 5}, {"GRAIN", 7}, {"FM6", 2}, {"PHYS", 2},
-        {"NOISE", 2}, {"SLICE", 7}};
+        {"NOISE", 2}, {"WAVE", 5}, {"SLICE", 7}};
     uint32_t i;
     for (i = 0; i < NELEM(T); i++)
         if (str_eq(e->name, T[i].name) && e->edit[T[i].slot].max > e->edit[T[i].slot].min &&

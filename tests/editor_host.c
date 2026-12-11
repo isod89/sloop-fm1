@@ -4,6 +4,7 @@
  * of the 1 MiB NOR, the real usb.c SysEx assembly (FELUCCA_OTA), the real UI (as tests/ui_pages_test.c) and the
  * audio (mix_block) between frames. Included by tests/editor_fuzz.c. Same include order as felucca.c. */
 #include <stdint.h>
+#include "../firmware/hal/fm1_flash_id.h"   /* FL_JEDEC_OK (project.c persist_boot) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>

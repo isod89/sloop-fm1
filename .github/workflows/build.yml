@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Compiles the FM-1 firmware package (.fwsc). Download it from the run's page: Actions > the run > Artifacts.
+# Runs on every push and from the "Run workflow" button; a tag v* also makes a GitHub release.
+name: Build FM-1 firmware
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SDK_TAG: AC79NN_SDK_V1.2.1_2023-12-13
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python and Pillow
+        run: python3 -c 'import PIL' 2>/dev/null || pip3 install --break-system-packages Pillow
+
+      - name: Cache the JieLi toolchain and SDK files
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.jieli
+            ~/fw-AC79_AIoT_SDK/cpu/wl82/tools/uboot.boot
+            ~/fw-AC79_AIoT_SDK/cpu/wl82/tools/cfg_tool.bin
+            ~/fw-AC79_AIoT_SDK/cpu/wl82/tools/cfg/eq_cfg_hw.bin
+          key: jieli-${{ env.SDK_TAG }}-v1
+
+      - name: Download the JieLi toolchain (from JieLi's server)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          for n in 1 2 3; do bash tools/get_toolchain.sh && exit 0; sleep 30; done
+          echo "::error::could not download the toolchain from pkgman.jieliapp.com; run the workflow again later"
+          exit 1
+
+      - name: Download the JieLi AC79 SDK (from Gitee)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          for n in 1 2 3; do
+            git clone --depth 1 --branch "$SDK_TAG" https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git ~/fw-AC79_AIoT_SDK && exit 0
+            rm -rf ~/fw-AC79_AIoT_SDK; sleep 30
+          done
+          echo "::error::could not clone the AC79 SDK from gitee.com; run the workflow again later"
+          exit 1
+
+      - name: Build the firmware
+        run: |
+          sh build.sh
+          mkdir -p dist
+          cp build/felucca.fwsc dist/fm1-sloop-wave-omni.fwsc
+          cp build/felucca.bin dist/app.bin
+          cp LICENSE LICENSING.md dist/
+          if [ -f build/ATTRIBUTION.txt ]; then cp build/ATTRIBUTION.txt dist/; fi
+          (cd dist && sha256sum fm1-sloop-wave-omni.fwsc | tee SHA256SUMS)
+
+      - name: Make the browser installer
+        continue-on-error: true
+        run: python3 web/make_site.py dist/fm1-sloop-wave-omni.fwsc dev dist/installer-site
+
+      # uploaded before the tests: a built package is yours to download even if a test then fails
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fm1-firmware
+          path: dist/
+          if-no-files-found: error
+
+      - name: Host tests (a failure here turns the run red; the firmware above is still uploaded)
+        run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28 || true    # ThreadSanitizer on this runner
+          sh tests/run_tests.sh
+
+      - name: Keep the release files
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: |
+            dist/fm1-sloop-wave-omni.fwsc
+            dist/SHA256SUMS
+            dist/LICENSING.md
+            dist/ATTRIBUTION.txt
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: dist
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --prerelease --title "$GITHUB_REF_NAME" --notes "Untested beta. Built from this tag's source."
