@@ -15,7 +15,9 @@
 #define FELUCCA_CDC 0                             /* no console: the probe's printing compiles away */
 #define FELUCCA_BT_DIAG 0
 #define FELUCCA_DUAL 0                            /* (the second core is fm1-base's: it keeps to RAM, cpu2.c) */
-#define IN_POOL PLAT_POOL
+#define IN_POOL                                   /* (SLOOP: the radio's table in RAM, its receive ring in .lowram:
+                                                   * SLOOP's pool keeps its 8 KiB spare) */
+#define IN_POOL_RING __attribute__((section(".lowram")))
 #ifndef FM1B_BTA_JOBS
 #define FM1B_BTA_JOBS 0                           /* fm1.toml bt_audio_jobs = true: the app runs the SBC frames as render jobs */
 #endif

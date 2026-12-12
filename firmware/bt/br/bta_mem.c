@@ -32,6 +32,22 @@ static void bta_remember(const uint8_t a[6], const char *nm)
     str_cpy(m->name, nm[0] ? nm : "DEVICE", sizeof m->name);
     bta_front((uint32_t)(m - bta.mem));
 }
+/* (SLOOP) device a gave its name nm over the link: where the inquiry heard none (a found "DEVICE xxxx", a remembered
+ * "DEVICE"), that one; the record saved (bt_own_audio.c own_bta_keep) */
+static void bta_name_heard(const uint8_t a[6], const char *nm)
+{
+    struct bta_mem *m = bta_mem_of(a);
+    uint32_t i;
+    if (!nm || !nm[0])
+        return;
+    if (m && (!m->name[0] || !memcmp(m->name, "DEVICE", 7))) {
+        str_cpy(m->name, nm, sizeof m->name);
+        bta.key_new = 1;
+    }
+    for (i = 0; i < bta.n; i++)
+        if (ble_eq(bta.d[i].addr, a, 6) && !bta.d[i].name[0])
+            str_cpy(bta.d[i].name, nm, sizeof bta.d[i].name);
+}
 static void bta_forget(uint32_t i)                      /* remembered device i forgotten, its key with it */
 {
     if (i >= bta.nmem)

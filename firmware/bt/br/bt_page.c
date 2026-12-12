@@ -70,6 +70,11 @@ static struct {
     uint8_t afh_map[10], afh_on;                   /* the hop set (79 bits, all at a new link), AFH wanted (a switch
                                                     * under way: bt_ltx.c blt.afh_state) */
 } bp;
+#ifndef BT_LOCAL_NAME
+#define BT_LOCAL_NAME "OPTIMIST BT"             /* our name, as the device asks it over the link (an app's: plat.h) */
+#endif
+static char bp_rname[17];                         /* (SLOOP) the device's name as it gives it over the link (LMP
+                                                   * name_res), its first 16 bytes: kept where the inquiry heard none */
 #define BP_CH_SEC 30u                              /* the channel assessment's window, s (~2 answers a channel a second) */
 /* the audio packets (bt_acl.c ba_media_send, from the audio interrupt): whole L2CAP frames, each one DH5 (or DH3 / DH1
  * when shorter), never cut; IRQ 40 sends them after the LMP and L2CAP signalling (bt_ltx.c blt_fill) */
@@ -556,7 +561,19 @@ static void bp_lmp_in(const struct bti_rx *r)
         con_puts(bp.slots5 == 2u ? "btpage: 5-slot packets granted: the audio in DH5, two SBC frames each\r\n"
                                  : "btpage: 3-slot packets granted: the audio in DH3, one SBC frame each\r\n");
     } else if (op == BTL_NAME_RES && r->len >= 3u) {   /* a fragment of its name (offset, whole length, 14 bytes) */
-        uint32_t off = r->data[1], whole = r->data[2];
+        uint32_t off = r->data[1], whole = r->data[2], k;
+        for (k = 0; k < 14u && 3u + k < r->len; k++)    /* (SLOOP) kept: its first 16 bytes, printable ASCII */
+            if (off + k < whole && off + k < sizeof bp_rname - 1u) {
+                uint8_t c = r->data[3u + k];
+                bp_rname[off + k] = (char)(c >= 32u && c < 127u ? c : '?');
+                bp_rname[off + k + 1u] = 0;
+            }
+        if (off + 14u >= whole || off + 14u >= sizeof bp_rname - 1u) {
+#if FELUCCA_BT_AUDIO
+            if (off == 0u || bp_rname[0])
+                bta_name_heard(bp.remote, bp_rname);
+#endif
+        }
         if (off + 14u < whole && off + 14u < 248u) {
             uint8_t nr[2] = {(uint8_t)(BTL_NAME_REQ << 1 | 0u), (uint8_t)(off + 14u)};
             bp_queue(nr, 2, "the rest of its name");
@@ -586,7 +603,7 @@ static void bp_lmp_in(const struct bti_rx *r)
         }
     }
 #endif
-    n = btl_answer(r->data, r->len, "OPTIMIST BT", out);
+    n = btl_answer(r->data, r->len, BT_LOCAL_NAME, out);
     if (n)
         bp_queue(out, n, "answer");
     if (bp.setup_in && bp.setup_out && !bp.slots5) {   /* the link set up: 5-slot packets for the audio (Part C 4.1.10) */
@@ -900,6 +917,7 @@ static int bp_start(const uint8_t addr[6], uint32_t slots)
     bp.setup_out = bp.setup_in = bp.stopping = 0;
     bp.slots5 = 0;
     bp.name_done = 0;
+    bp_rname[0] = 0;
     bp.mq_drop = bp.mq_sent = bp.mq_hi = bp.mq_busy = bp.flow0 = bp.rs_sum = bp.rs_n = bp.rs_max = 0;
     bp.rs_min = 0xFFFFFFFFu;
     bp.rb_sum = bp.rb_n = bp.rb_max = 0;
