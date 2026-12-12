@@ -10,6 +10,19 @@ Hügelton Sample Pack: its sampled drum kit is made of CC0 recordings (`assets/s
 
 Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
 
+## The Bluetooth stack
+
+The Bluetooth stack in `firmware/bt/` (BLE, BR/EDR, A2DP, SBC) is Henri David's (Optimist), as fm1-base
+(https://github.com/charlesvestal/fm1-base, commit 146c05c) carries it: `GPL-3.0-only OR MPL-2.0`, as each file says;
+its SBC encoder is AOSP's (Apache-2.0, as its files say) and its ECC is micro-ecc (BSD-2-Clause). The glue in
+`firmware/src/bt/` (`bt_own.c`, `bt_own_audio.c`, `bt_own_stream.h`, `ble_peers_none.c`, `plat_uid.h`) and the radio
+headers in `firmware/hal/` (`fm1_ble.h`, `fm1_ble_rf.h`, `fm1_bredr.h`, `fm1_rf_regs.h`) are fm1-base's (Charles Vestal,
+Henri David; MPL-2.0); `fm1_rf_cal.h` is after JieLi's AC79 SDK (Apache-2.0) and `ble_rf_tables_v15.h` the radio's
+start-up values captured from the stock FM-1 V15 firmware, published under Apache-2.0, as each file says. Only the
+files SLOOP's configuration builds are included.
+MPL-2.0 and Apache-2.0 code may be combined into a GPL-3.0 work; the firmware built with them is GPL-3.0-only as a
+whole.
+
 ## What is code (GPL-3.0-only)
 
 Every file in this tree that carries an `SPDX-License-Identifier: GPL-3.0-only` header (one source file
