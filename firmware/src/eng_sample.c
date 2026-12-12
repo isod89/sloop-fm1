@@ -19,6 +19,9 @@ typedef struct {
     uint16_t z0, nz;
 } smp_set_t;
 #include "felucca_samples.h"
+#ifndef SMP_CODED
+#define SMP_CODED 0
+#endif
 
 static const int16_t IMA_STEP[89] = {
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
@@ -111,12 +114,71 @@ static inline const smp_zone_t *smp_zone(uint32_t zi)
     return zi < 0x8000u ? &SMP_ZONES[zi] : &usr_zone[(zi >> 5) & 3u][zi & 31u];
 }
 
-/* voice: ph[0] position (samples), ph[1] fraction Q16, s[0] predictor, s[1] step
- * index, s[2] previous sample, s[3] current sample, s[4] zone, s[5] (UNISON) output samples before it starts */
+#if SMP_CODED
+/* The built-in sets are stored coded (tools/smp_code.py): the same IMA ADPCM nibbles, each a canonical code of up to
+ * SMP_CODE_BITS bits chosen by its context (the previous nibble | the sign of the one before << 4), read LSB first
+ * from a 16-bit window. A zone's data is cut into blocks of 256 samples (GRAIN's GR_SEG); a block starts on a byte,
+ * with the context 0 and a first bit that says it is stored raw (4 bits a nibble). A decoder's cursor: the bit in
+ * SMP_DATA (24 bits) | the context << 24 | raw << 29. smp_code.py checks at build time that every nibble decodes as
+ * gen_samples.py made it: the sound is the same, the data about a fifth smaller. The user slots stay raw (their
+ * format, the editor's uploads: unchanged). */
+#define SMP_CUR_BITS 0x00FFFFFFu
+#define SMP_CUR_RAW (1u << 29)
+static inline int smp_coded(const smp_zone_t *z)    /* a built-in zone: by its address (no divide) */
+{
+    return (uintptr_t)z - (uintptr_t)SMP_ZONES < (uintptr_t)sizeof SMP_ZONES;
+}
+/* the cursor at sample pos of zone z, pos a block start (a multiple of 256); a seek, not per sample */
+static uint32_t smp_cur_at(const smp_zone_t *z, uint32_t pos)
+{
+    return smp_coded(z) ? (z->off + SMP_BLK[SMP_ZBLK[z - SMP_ZONES] + (pos >> SMP_BLOCK_LOG2)]) << 3 : 0u;
+}
+/* the nibble at pos (the next one: pos goes up by one from a block start or a loop start) */
+static inline uint32_t smp_code_next(uint32_t pos, uint32_t *cur)
+{
+    uint32_t c = *cur, bit, w, code, len;
+    const uint8_t *p;
+    if (!(pos & ((1u << SMP_BLOCK_LOG2) - 1u))) {    /* a block starts: its byte, context 0, its raw bit */
+        bit = ((c & SMP_CUR_BITS) + 7u) & ~7u;
+        c = (bit + 1u) | (uint32_t)(SMP_DATA[bit >> 3] & 1u) << 29;
+    }
+    bit = c & SMP_CUR_BITS;
+    p = SMP_DATA + (bit >> 3);
+    w = ((uint32_t)p[0] | (uint32_t)p[1] << 8) >> (bit & 7u);
+    if (c & SMP_CUR_RAW) {
+        code = w & 15u;
+        len = 4u;
+    } else {
+        uint32_t e = SMP_LUT[(c >> 24) & 31u][w & ((1u << SMP_CODE_BITS) - 1u)];
+        code = e & 15u;
+        len = e >> 4;
+    }
+    *cur = (bit + len) | (code | ((c >> 23) & 16u)) << 24 | (c & SMP_CUR_RAW);   /* context: this | its sign << 4 */
+    return code;
+}
+#else
+#define smp_cur_at(z, pos) 0u
+#endif
+/* nibble pos of zone z; cur: the decoder's cursor (built-in zones, SMP_CODED) */
+static inline uint32_t smp_nib(const smp_zone_t *z, uint32_t pos, uint32_t *cur)
+{
+    uint32_t b;
+#if SMP_CODED
+    if (smp_coded(z))
+        return smp_code_next(pos, cur);
+#endif
+    (void)cur;
+    b = SMP_DATA[z->off + (pos >> 1)];
+    return (pos & 1u) ? (b >> 4) : (b & 15u);
+}
+
+/* voice: ph[0] position (samples), ph[1] fraction Q16, ph[2] the decoder's cursor (a built-in zone: smp_code_next),
+ * s[0] predictor, s[1] step index, s[2] previous sample, s[3] current sample, s[4] zone, s[5] (UNISON) output
+ * samples before it starts */
 static inline int32_t sample_next(const smp_zone_t *z, voice_t *v, int loop)
 {
-    uint32_t pos = v->ph[0], b = SMP_DATA[z->off + (pos >> 1)];
-    uint32_t code = (pos & 1u) ? (b >> 4) : (b & 15u);
+    uint32_t pos = v->ph[0];
+    uint32_t code = smp_nib(z, pos, &v->ph[2]);
     int32_t step = IMA_STEP[(uint32_t)v->s[1] <= 88u ? v->s[1] : 88], vd = step >> 3;
     if (code & 4u)
         vd += step;
@@ -131,6 +193,10 @@ static inline int32_t sample_next(const smp_zone_t *z, voice_t *v, int loop)
         pos = z->ls;
         v->s[0] = z->pred;
         v->s[1] = z->idx;
+#if SMP_CODED
+        if (smp_coded(z))
+            v->ph[2] = SMP_LOOPCUR[z - SMP_ZONES];   /* the cursor at the loop start (smp_code.py) */
+#endif
     }
     v->ph[0] = pos;
     return v->s[0];
@@ -154,6 +220,7 @@ static void sample_note_on(track_t *t, voice_t *v)
     }
     v->ph[0] = 0;
     v->ph[1] = 0;
+    v->ph[2] = smp_cur_at(smp_zone((uint32_t)v->s[4]), 0);
     v->s[0] = 0;
     v->s[1] = 0;
     v->s[2] = v->s[3] = 0;

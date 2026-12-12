@@ -22,6 +22,9 @@ and not one of the SAMPLE sets. Its slice table (decoder states on a 128-point g
 slices) is written with it: SLC_BREAK_INIT.
 
 The header is cached in build/gen_samples.cache under a hash of every input.
+
+The firmware's header (OUT) has the built-in sets coded losslessly (tools/smp_code.py: the same nibbles, about a
+fifth smaller).
 """
 import hashlib
 import math
@@ -33,6 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sampleio as sio  # noqa: E402
+import smp_code  # noqa: E402
 from sampleio import detect_hz, hz_to_midi, ima_encode, key_split, onset, peak, read_any_wav, resample  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1]
@@ -449,6 +453,16 @@ def input_key(have_cc0):
     return h.hexdigest()
 
 
+def write_out(out, text):
+    """the firmware's coded header (smp_code.py checks every nibble)"""
+    coded, st = smp_code.code_header(text)
+    Path(out).write_text(coded)
+    if st:
+        tables = st["lut"] + st["blk"] + st["zblk"] + st["loop"]
+        print(f"samples: coded {st['raw']} B of ADPCM -> {st['coded']} B + {tables} B of tables "
+              f"({st['raw'] - st['coded'] - tables} B saved, every nibble checked)")
+
+
 def main(out):
     subprocess.run([sys.executable, str(Path(__file__).with_name("gen_waves.py")), str(GENDIR)], check=True)
     have_cc0 = CC0.exists() and any(CC0.glob("*/*.wav"))
@@ -458,7 +472,7 @@ def main(out):
     try:
         ck, summary, text = CACHE.read_text().split("\n", 2)
         if ck == key:
-            Path(out).write_text(text)
+            write_out(out, text)
             print(summary + " (cached)")
             return
     except (OSError, ValueError):
@@ -472,7 +486,7 @@ def main(out):
     if os.environ.get("FELUCCA_SLICE") == "1":       # SLICE's BREAK: only when that engine is built
         b.slice_break()                             # last: the sets' offsets stay as they were
     text = b.header()
-    Path(out).write_text(text)
+    write_out(out, text)
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     CACHE.write_text(f"{key}\n{b.summary()}\n{text}")
     print(b.summary())
