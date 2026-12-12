@@ -375,6 +375,8 @@ static void unison_spread(track_t *t, voice_t *v, uint32_t r)
         trio_spread(t, v, r);
     else if (e == &ENG_NOISE)
         noise_spread(t, v, r);
+    else if (e == &ENG_WAVE)
+        wave_spread(t, v, r);
     else if (e == &ENG_FM6)
         fm6_spread(t, v, r);
     else if (e == &ENG_SAMPLE)

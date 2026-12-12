@@ -713,7 +713,15 @@ UI_SMALL static void seq_entry(uint32_t pressed)
         uint32_t note;
         if (!((pressed >> k) & 1u))
             continue;
-        note = kb_map(t, k);
+        if (omni_on(t)) {                              /* OMNI: the key's chord or string goes into this step */
+            uint8_t c[4];
+            track_t *dst;
+            if (!omni_key_notes(t, k, fm1_in.buttons, 0, c, &dst))
+                continue;
+            note = c[0];
+        } else {
+            note = kb_map(t, k);
+        }
         if (note == KB_SILENT)
             continue;
         if (!ui.entry_open) {
@@ -724,7 +732,13 @@ UI_SMALL static void seq_entry(uint32_t pressed)
             st->flags &= (uint8_t)~(SF_CONT_ALL | SF_LEG);   /* (2.7: step entry: the step's own notes only) */
             st->time = ST_NOTE;
         }
-        if (t->p[P_CHORD] && !t->p[P_VOICE]) {            /* chord mode (2.4.1): the chord as it sounded (CHORD+,
+        if (omni_on(t) && !t->p[P_VOICE]) {
+            uint8_t c[4];
+            track_t *dst;
+            uint32_t m = omni_key_notes(t, k, fm1_in.buttons, 0, c, &dst), j;
+            for (j = 0; j < m && st->n < 4u; j++)
+                st->note[st->n++] = c[j];
+        } else if (t->p[P_CHORD] && !t->p[P_VOICE]) {      /* chord mode (2.4.1): the chord as it sounded (CHORD+,
                                                             * VLEAD), not only its root; (not played yet: built here) */
             uint8_t c[4];
             uint32_t m, j;
@@ -1101,6 +1115,32 @@ UI_SMALL static void remote_poll(void)
     fm1_remote_btn = m;
 }
 
+/* OMNI: name the chord just pressed; ENV / LFO tapped without a key still open their pages */
+UI_SMALL static void omni_ui_poll(uint32_t notes)
+{
+    static uint8_t down[2], used[2];
+    uint32_t i;
+    if (omni_msg) {
+        static const char *const SUF[4] = {"", " MIN", " 7", " MIN7"};   /* (the font is capitals only) */
+        char b[10];
+        omni_msg = 0;
+        str_cpy(b, N_NOTE[omni_root % 12u], 4);
+        str_cpy(b + str_len(b), SUF[omni_type & 3u], 6);
+        if (!perf_on)                                   /* (the chord map shows it) */
+            ui_say("CHORD ", b);
+    }
+    for (i = 0; i < 2u; i++) {
+        uint32_t d = (fm1_in.buttons & omni_mod_bit[i]) != 0u;
+        if (d && !down[i])
+            used[i] = (uint8_t)!omni_on(TSEL);          /* (not OMNI: the press already opened the page) */
+        if (d && (notes || fm1_in.notes))
+            used[i] = 1;
+        if (!d && down[i] && !used[i] && !ui.menu)
+            open_family(i ? FAM_LFO : FAM_ENV);
+        down[i] = (uint8_t)d;
+    }
+}
+
 UI_SMALL static void ui_input(void)
 {
     uint32_t pressed = fm1_input_edges(0), notes = fm1_input_note_edges(), now = fm1_ticks(), id, b, k;
@@ -1117,6 +1157,7 @@ UI_SMALL static void ui_input(void)
     ml_poll();                                          /* MIDI LEARN: a CC came for the picked parameter (2.6) */
     page_fix();                                         /* (a page the track does not have: its neighbour, 2.6) */
     midi_entry();                                       /* (the STEP page's MIDI notes: read every frame, 2.6) */
+    omni_ui_poll(notes);
     if (home == BT_HOLD) {                              /* HOME held: open the menu, or leave it */
         if (ui.menu) {
             menu_close();
@@ -1199,10 +1240,14 @@ UI_SMALL static void ui_input(void)
     }
 #endif
     if (home == BT_TAP) {                               /* HOME acts on release: a hold opens the menu */
-        if (!ui.home && cur_page()->scope == SC_TRK && !vis_on)
-            vis_open();                                 /* HOME on HOME: the visualiser (ui_vis.c) */
-        else {
+        if (!ui.home && cur_page()->scope == SC_TRK && !vis_on && !perf_on && perf_mask())
+            perf_open();                                /* HOME on HOME: this track's screen (ui_perf.c) .. */
+        else if (!ui.home && cur_page()->scope == SC_TRK && !vis_on) {
+            perf_on = 0;
+            vis_open();                                 /* .. then the visualiser (ui_vis.c) */
+        } else {
             vis_on = 0;                                 /* (HOME again: back to the TRACKS screen) */
+            perf_on = 0;
             go_home();
         }
     }
@@ -1250,10 +1295,12 @@ UI_SMALL static void ui_input(void)
             break;
         }
         case B_ENV:
-            open_family(FAM_ENV);
+            if (!omni_on(TSEL))                         /* OMNI: ENV and LFO are chord modifiers, the page */
+                open_family(FAM_ENV);                   /* opens when tapped alone (omni_ui_poll) */
             break;
         case B_LFO:
-            open_family(FAM_LFO);
+            if (!omni_on(TSEL))
+                open_family(FAM_LFO);
             break;
         default:
             break;
@@ -1278,6 +1325,8 @@ UI_SMALL static void ui_input(void)
     }
     if ((s = panel_enc(EN_ALGO)) != 0 && !ft_on)     /* ALGORITHM: the selected track, on every page (not in a take) */
         track_select((uint32_t)clamp((int32_t)song.sel + (s > 0 ? 1 : -1), 0, NTRK - 1));
+    if (perf_shown() && !rec_wait && !ft_on)
+        perf_input();                                   /* the OMNI / WAVE screen: SELECT its page, KNOB 1..4 */
     if (vis_shown() && !rec_wait && !ft_on) {           /* the visualiser: SELECT its style; KNOB 1..4 (the TRACKS
                                                          * screen's, out of sight) do nothing */
         if ((s = panel_enc(EN_SELECT)) != 0)
