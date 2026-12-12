@@ -349,6 +349,7 @@ static void drum_on(uint32_t note, uint32_t vel)
     v->s[0] = v->s[1] = v->s[2] = 0;
     {
         const smp_zone_t *z = drum_zone_of(v);
+        v->ph[2] = smp_cur_at(z, 0);                /* the decoder's cursor (eng_sample.c, a built-in zone) */
         v->s[3] = sample_next(z, v, 0);
         /* (after 2.8.3) clamped: a user kit zone's root is not checked (a typed root of 300 shifted by 2^20) */
         v->s[5] = (int32_t)((pow2_q16(clamp((int32_t)note * 16 - z->root16, -1536, 2047)) >> 8) * (z->rate >> 8));

@@ -178,9 +178,14 @@ def build_loader():
 # ---- app
 
 def build_app():
-    flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen"]
+    flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen", "-Ifirmware/src/bt",
+             "-Ifirmware/bt/ble", "-Ifirmware/bt/br"]   # (the Bluetooth stack: firmware/bt, its glue src/bt)
+    rf = GEN / "ble_rf_tables.h"                  # the radio's start-up program (fm1_ble_rf.h includes it; as fm1-base)
+    tables = (FW / "hal" / "ble_rf_tables_v15.h").read_bytes()
+    if not rf.exists() or rf.read_bytes() != tables:
+        rf.write_bytes(tables)
     for flag in ("FELUCCA_FLASH", "FELUCCA_OTA", "FELUCCA_OTA_DRYRUN", "FELUCCA_CDC", "FELUCCA_UART",
-                 "FELUCCA_ICONS", "FELUCCA_SLICE", "FELUCCA_CPU1", "FELUCCA_LOGO_TEXT"):
+                 "FELUCCA_ICONS", "FELUCCA_SLICE", "FELUCCA_CPU1", "FELUCCA_LOGO_TEXT", "FELUCCA_BT"):
         v = os.environ.get(flag)    # unset: the default in firmware/src/felucca.c
         if v in ("0", "1"):
             flags.append(f"-D{flag}={v}")
@@ -195,9 +200,10 @@ def build_app():
     elf = OUT / "felucca.elf"
     tc("pi32v2/bin/ld", "-T", FW / "app.ld", OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
        OUT / "fm1_cpu1.o", OUT / "felucca.o", "-o", elf)
-    for sect in ("text.bin", "data.bin", "ramtext.bin", "c1text.bin"):
+    for sect in ("text.bin", "data.bin", "ramtext.bin", "c1text.bin", "smp.bin"):
         (OUT / sect).unlink(missing_ok=True)
     *_, syms, dis, rt = tc_all(("common/bin/objcopy", "-O", "binary", "-j", ".text", elf, OUT / "text.bin"),
+                               ("common/bin/objcopy", "-O", "binary", "-j", ".smp_data", elf, OUT / "smp.bin"),
                                ("common/bin/objcopy", "-O", "binary", "-j", ".data", elf, OUT / "data.bin"),
                                ("common/bin/objcopy", "-O", "binary", "-j", ".ram_text", elf, OUT / "ramtext.bin"),
                                ("common/bin/objcopy", "-O", "binary", "-j", ".c1_text", elf, OUT / "c1text.bin"),
@@ -210,8 +216,9 @@ def build_app():
         return int(re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M).group(1), 16)
     img = bytearray((OUT / "text.bin").read_bytes())
     # .ram_text, .c1_text (the second core's loop) and .data follow .text at their load addresses, in
-    # that order; main.c copies them by words at boot
-    for sect, lname in (("ramtext.bin", "_rt_load"), ("c1text.bin", "_c1_load"), ("data.bin", "_data_load")):
+    # that order; main.c copies them by words at boot. Then the built-in samples (app.ld .smp_data), last
+    for sect, lname in (("ramtext.bin", "_rt_load"), ("c1text.bin", "_c1_load"), ("data.bin", "_data_load"),
+                        ("smp.bin", "_smp_start")):
         load = symv(lname)
         if load % 4:
             raise SystemExit(f"{lname} {load:#x} is not word aligned")
@@ -251,6 +258,18 @@ def check(img, syms, dis, rt):
                 errors.append(f"reference to ROM address {val:#010x}")
     if len(img) > APP_SLOT:
         errors.append(f"image {len(img)} B exceeds the app slot")
+    ld = (FW / "app.ld").read_text()               # the linker's XIP length = the packager's app slot (fm1_app_area.h)
+    mx = re.search(r"XIP\s+\(rx\)\s*:\s*ORIGIN = 0x02000120, LENGTH = (0x[0-9A-Fa-f]+)", ld)
+    if not mx or int(mx.group(1), 16) != APP_SLOT:
+        errors.append(f"app.ld XIP LENGTH {mx.group(1) if mx else '?'} != the app slot {APP_SLOT:#x} "
+                      f"(FL_APP_END {fm1pkg_make.APP_END:#x} - 0x5044)")
+    old_end = APP_XIP + (0x93000 - 0x4120)            # XIP address of flash 0x93000, 2.8.5's app area end
+    smp = re.search(r"^([0-9a-f]+) .*\s_smp_start$", syms, re.M)
+    if not smp or int(smp.group(1), 16) > old_end:  # code and load images all below it (app.ld .smp_data)
+        errors.append(f"code or a load image passes 0x93000 (_smp_start {smp.group(1) if smp else '?'}): only the "
+                      "samples may (a 2.8.5 loader writes no further)")
+    elif len(img) > old_end - APP_XIP:
+        notes.append(f"app area past 0x93000: {len(img) - (old_end - APP_XIP)} B, all of it sample data")
 
     def sym(name):
         mm = re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M)

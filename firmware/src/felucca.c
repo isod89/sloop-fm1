@@ -15,6 +15,14 @@
 #include "felucca_tables.h"
 
 #include "libc.c"
+#ifndef FELUCCA_BT
+#define FELUCCA_BT 1             /* Bluetooth MIDI and Bluetooth audio out (bt.c; off until switched on in MENU > BT) */
+#endif
+#if (defined(FELUCCA_FLASH) && !FELUCCA_FLASH) || (defined(FELUCCA_CDC) && FELUCCA_CDC)
+#undef FELUCCA_BT                /* (Bluetooth keeps its record in the flash; the serial console's con_* and the stack's
+                                  * collide: a build has one or the other) */
+#define FELUCCA_BT 0
+#endif
 #include "lcd.c"
 #include "gfx.c"
 #include "core.h"
@@ -184,6 +192,9 @@ static void ota_show(uint32_t step, int32_t code)
 static void ota_commit(const uint8_t *parm)
 {
     bootguard_clear(&bootguard);                        /* intentional update reset */
+#if FELUCCA_BT
+    radio_clean_exit();                                 /* (nor a failed Bluetooth run) */
+#endif
     usb_detach();
     fm1_delay_ms(30);
     fm1_enter_update(parm);                             /* record into RAM, core reset (fm1_sys.h) */
@@ -197,6 +208,9 @@ static void ota_commit(const uint8_t *parm)
 #endif
 #if FELUCCA_OTA
 #include "recovery.c"        /* early, polled USB updater; no synth or settings */
+#endif
+#if FELUCCA_BT
+#include "bt.c"              /* Bluetooth: fm1-base's own stack (firmware/bt) and SLOOP's glue */
 #endif
 #include "splash.c"          /* SLOOP boot logo (build/gen/sloop_logo.h) */
 #include "main.c"

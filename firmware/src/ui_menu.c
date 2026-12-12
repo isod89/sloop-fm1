@@ -11,15 +11,38 @@ enum { MI_COLOR, MI_ZOOM, MI_ACCEL, MI_LIGHTS, MI_KEYS, MI_NOTES, MI_LOWCUT, MI_
 #if FELUCCA_CDC
        MI_SERIAL,
 #endif
-       MI_RATE, MI_FRESO, MI_ADV, MI_DPREV, MI_CPU1, MI_PANEL, MI_LCLEAR, MI_ABOUT, MI_COUNT };
+       MI_RATE, MI_FRESO, MI_ADV, MI_DPREV, MI_CPU1, MI_PANEL, MI_LCLEAR, MI_ABOUT,
+#if FELUCCA_BT
+       MI_BTMIDI, MI_BTAUDIO, MI_BTDEV, MI_BTFORGET,   /* BT: Bluetooth MIDI and audio (bt.c) */
+#endif
+       MI_COUNT };
 static const char *const MI_NAME[MI_COUNT] = {"COLOR", "ZOOM", "KNOB ACCEL", "LIGHTS", "KEYS", "NOTES", "SPEAKER LOWCUT", "USB AUDIO",
 #if FELUCCA_CDC
                                               "USB SERIAL",
 #endif
-                                              "USB RATE", "FILTER RESO", "STEP ADVANCE", "DRUM PREVIEW", "2ND CORE", "HARDWARE CALIBRATION", "MIDI LEARN CLEAR", "ABOUT"};
-enum { MS_SCREEN, MS_LIGHTS, MS_AUDIO, MS_SEQ, MS_SYSTEM, MS_COUNT };   /* (2.7.1: SEQ) */
-static const char *const MS_NAME[MS_COUNT] = {"SCREEN", "LIGHTS", "AUDIO", "SEQ", "SYSTEM"};   /* (AUDIO: and USB) */
-static const uint8_t MS_FIRST[MS_COUNT + 1] = {MI_COLOR, MI_LIGHTS, MI_LOWCUT, MI_ADV, MI_CPU1, MI_COUNT};   /* rows of each */
+                                              "USB RATE", "FILTER RESO", "STEP ADVANCE", "DRUM PREVIEW", "2ND CORE", "HARDWARE CALIBRATION", "MIDI LEARN CLEAR", "ABOUT",
+#if FELUCCA_BT
+                                              "BLUETOOTH MIDI", "BLUETOOTH AUDIO", "HEADPHONES", "FORGET DEVICE",
+#endif
+                                              };
+enum { MS_SCREEN, MS_LIGHTS, MS_AUDIO, MS_SEQ, MS_SYSTEM,
+#if FELUCCA_BT
+       MS_BT,
+#endif
+       MS_COUNT };   /* (2.7.1: SEQ) */
+static const char *const MS_NAME[MS_COUNT] = {"SCREEN", "LIGHTS", "AUDIO", "SEQ", "SYSTEM",
+#if FELUCCA_BT
+                                              "BT",
+#endif
+                                              };   /* (AUDIO: and USB) */
+static const uint8_t MS_FIRST[MS_COUNT + 1] = {MI_COLOR, MI_LIGHTS, MI_LOWCUT, MI_ADV, MI_CPU1,
+#if FELUCCA_BT
+                                               MI_BTMIDI,
+#endif
+                                               MI_COUNT};   /* rows of each */
+#if FELUCCA_BT
+static uint8_t bt_sel;                             /* HEADPHONES: the device picked (remembered ones first), or SEARCH */
+#endif
 
 UI_SMALL static int mi_cpu1_have(void)                      /* the second core is running (cpu1.c; the host tests have no cpu1.c) */
 {
@@ -99,6 +122,34 @@ UI_SMALL static const char *mi_value(uint32_t i, uint16_t *c)
         str_cpy(b + str_len(b), " CC", 4);
         return b;
     }
+#if FELUCCA_BT
+    case MI_BTMIDI:                                   /* off, or how it stands: WAITING for a computer, CONNECTED */
+        *c = bt_midi_on() ? C_HI : C_DIM;
+        return bt_midi_status();
+    case MI_BTAUDIO:                                  /* off, or SEARCHING, CONNECTING, PLAYING ... */
+        *c = bt_audio_on() ? C_HI : C_DIM;
+        return bt_audio_status();
+    case MI_BTDEV: {                                  /* the device the knob picked ("*": remembered), or SEARCH */
+        static char b[20];
+        if (!bt_audio_on()) {
+            *c = C_DIM;
+            return "AUDIO OFF";
+        }
+        if (bt_sel >= bt_dev_count())
+            return bt_searching() ? "SEARCHING" : "SEARCH";
+        b[0] = '*', b[1] = ' ';
+        return bt_dev_name(bt_sel, b + 2) ? b : b + 2;
+    }
+    case MI_BTFORGET: {                               /* the remembered device picked; OCT+ forgets it */
+        static char b[18];
+        if (!bt_audio_on() || bt_sel >= bt_known_count()) {
+            *c = C_DIM;
+            return "NONE";
+        }
+        (void)bt_dev_name(bt_sel, b);
+        return b;
+    }
+#endif
     default:
         *c = C_DIM;
         return "";                                    /* (an action: OCT+ opens it) */
@@ -111,7 +162,11 @@ UI_SMALL static void draw_menu(void)
     uint32_t sig = ui.menu * 7u + ui.menu_sel * 131u + settings.palette * 1009u + settings.lowcut * 7919u +
                    settings.zoom * 104729u + lights_lvl * 1299709u + lights_keys * 15485863u + ml_count() * 2654435u +
                    lights_notes * 32452843u + usb_full * 49979687u + usb_serial * 86028121u + usb_rate * 15486719u + theme_shown() * 32452867u + theme.crc + cpu1_off * 122949829u +
-                   knob_accel_off * 179424673u + drum_preview * 236887691u + step_adv_off * 373587883u + flt_reso * 512927357u;
+                   knob_accel_off * 179424673u + drum_preview * 236887691u + step_adv_off * 373587883u + flt_reso * 512927357u
+#if FELUCCA_BT
+                   + bt_sig() * 613651349u + bt_sel * 7368787u
+#endif
+                   ;
     if (!ui.force && sig == ui.menu_sig)
         return;
     ui.menu_sig = sig;
@@ -162,6 +217,15 @@ UI_SMALL static void draw_menu(void)
             cv_text(4, 198, &FONT_S, "VOICE: REF. KLATTSCH (MIT)", C_DIM);
         } else {
             int32_t x = 4;
+#if FELUCCA_BT
+            {   /* six sections are wider than the screen: the row slides so the one lit is whole */
+                int32_t end = 4;
+                for (i = 0; i <= sec; i++)
+                    end += text_w(&FONT_S, MS_NAME[i]) + (i ? 6 : 0);
+                if (end > 236)
+                    x -= end - 236;
+            }
+#endif
             for (i = 0; i < MS_COUNT; i++) {        /* the sections as tabs: this one lit */
                 int32_t w = text_w(&FONT_S, MS_NAME[i]);
                 if (i == sec)
@@ -325,6 +389,37 @@ UI_SMALL static void mi_set(uint32_t i, int32_t s)
             ui.force = 1;
         }
         break;
+#if FELUCCA_BT
+    case MI_BTMIDI:                                    /* right ON, left OFF; OCT+ toggles */
+    case MI_BTAUDIO: {
+        int m = bt_midi_on(), a = bt_audio_on(), *v = i == MI_BTMIDI ? &m : &a;
+        *v = s > 0 ? 1 : s < 0 ? 0 : !*v;
+        if ((m != bt_midi_on() || a != bt_audio_on()) && bt_set(m, a) && song.playing)
+            ui_message("BT STARTS: SOUND PAUSES 1 S");   /* (bt.c radio_begin: once a power-on) */
+        break;
+    }
+    case MI_BTDEV: {                                   /* the knob picks; OCT+ connects it, or searches */
+        uint32_t n = bt_dev_count() + 1u;              /* (the last: SEARCH) */
+        if (!bt_audio_on())
+            break;
+        if (s)
+            bt_sel = (uint8_t)((bt_sel + (s > 0 ? 1u : n - 1u)) % n);
+        else if (bt_sel >= n - 1u)
+            bt_search();
+        else {
+            bt_dev_use(bt_sel);
+            ui_message("CONNECTING");
+        }
+        break;
+    }
+    case MI_BTFORGET:                                  /* OCT+: the remembered device picked, forgotten */
+        if (!s && bt_audio_on() && bt_sel < bt_known_count()) {
+            bt_forget(bt_sel);
+            bt_sel = 0;
+            ui_message("DEVICE FORGOTTEN");
+        }
+        break;
+#endif
     default:
         break;
     }

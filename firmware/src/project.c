@@ -794,7 +794,7 @@ UI_SMALL static void persist_boot(void)                    /* before settings_in
     irq_restore(f);
     if (!flash_ok)
         return;
-    fl_plain_window_init();                        /* flash above 0x93000 reads as plaintext through XIP
+    fl_plain_window_init();                        /* flash above FL_APP_END reads as plaintext through XIP
                                                     * (user sample sets are played from there) */
     {
         uint32_t k;

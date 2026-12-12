@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include "fm1_xip.h"
 #include "fm1_flash_id.h"            /* FL_JEDEC_OK: the flash parts the FM-1 ships with */
+#include "fm1_app_area.h"            /* FL_APP_END: where the app area ends and the plain window starts */
 
 #define RAMFN  __attribute__((section(".ram_text"), noinline, used))
 #define RAMINL static inline __attribute__((always_inline))
@@ -45,14 +46,17 @@ static inline void *fl_far(void *p) { void *volatile q = p; return q; }
 #define FL_FM6_LO       0x000E5000u                /* the FM6 patch bank (fm6_bank.c), A / B sectors; SLOOP 2.4 */
 #define FL_FM6_HI       0x000E7000u
 #define FL_USR4_LO      0x000E7000u                /* the user sample slot USR4 (eng_sample.c), 80 KiB; SLOOP 2.4 */
-#define FL_USR4_HI      0x000FB000u                /* (0xFB000..0xFBFFF stays free) */
+#define FL_USR4_HI      0x000FB000u
+#define FL_BT_LO        0x000FB000u                /* Bluetooth's record (src/bt.c): the sector no SLOOP used before */
+#define FL_BT_HI        0x000FC000u
 /* [off, off + n) inside [lo, hi), without wrapping: off + n can overflow, and
  * the 1 MiB part ignores the high address bits, so a wrapped range lands low. */
 #define FL_IN(off, n, lo, hi) ((uint32_t)(off) >= (lo) && (uint32_t)(off) <= (hi) && \
                                (uint32_t)(n) <= (hi) - (uint32_t)(off))
 /* Felucca's own store (projects, user samples; settings; the FM6 bank) */
 #define FL_STORE_OK(off, n) (FL_IN(off, n, FL_DATA_LO, FL_DATA_HI) || FL_IN(off, n, FL_GLOB_LO, FL_GLOB_HI) || \
-                             FL_IN(off, n, FL_FM6_LO, FL_FM6_HI) || FL_IN(off, n, FL_USR4_LO, FL_USR4_HI))
+                             FL_IN(off, n, FL_FM6_LO, FL_FM6_HI) || FL_IN(off, n, FL_USR4_LO, FL_USR4_HI) || \
+                             FL_IN(off, n, FL_BT_LO, FL_BT_HI))
 /* Where the RAM driver may erase / program. The app build allows only its own
  * data regions; the update loader (firmware/loader) defines its own window. */
 #ifndef FL_RANGE_OK
@@ -219,15 +223,17 @@ static RAMFN int fl_read_ram(uint32_t off, uint8_t *dst, uint32_t n)   /* 0x0B f
 /* ---- XIP side (normal .text) ---- */
 
 /* Once at boot, before any XIP read of the data region: map the data area
- * as an unencrypted XIP window (as the SDK's IOCTL_SET_VM_INFO does). */
+ * as an unencrypted XIP window (as the SDK's IOCTL_SET_VM_INFO does). It starts at the app area's end
+ * (fm1_app_area.h): the code below it stays decrypted. */
 static void fl_plain_window_init(void)
 {
     SFCENC_CON &= (uint8_t)~2u;
-    SFCENC_UNENC_L = FL_XIP(0x93000u);            /* 0x0208F000 */
+    SFCENC_UNENC_L = FL_XIP(FL_APP_END);          /* 0x02093000 (2.8.5: 0x0208F000) */
     SFCENC_UNENC_H = 0x07FFFFFFu;
     SFCENC_CON |= 2u;
     __asm__ volatile("cli" ::: "memory");
-    fl_inval(0x93000u, 0x100000u - 0x93000u);     /* drop any decrypted lines */
+    fl_inval(FL_APP_END_OLD, 0x100000u - FL_APP_END_OLD);   /* drop any cached lines: from 0x93000, which a warm
+                                                             * boot from a 2.8.5 could have cached plain */
     __asm__ volatile("csync\n\tsti" ::: "memory");
 }
 
