@@ -158,6 +158,8 @@ $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/hostsim" tests/hostsim.c -lm
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/scale_test" tests/scale_test.c -lm
 run "scales: white-key mapping and note lifecycle" "$OUT/scale_test"
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/omni_test" tests/omni_test.c -lm
+$CC -O2 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/perf_test" tests/perf_test.c -lm
+run "OMNI chord map and WAVE screen: HOME on HOME, pages, knobs, the visualiser after them" "$OUT/perf_test"
 run "OMNI mode: chord buttons, locked strum keys, recording; the WAVE engine bounded and in tune" "$OUT/omni_test"
 run "DSP render (ANALOG preset 0)" "$OUT/hostsim" 0 0 1 "$OUT/render.wav"
 mkdir -p build/tracks_demo

@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Put this firmware into your fork of sloop-fm1, fm1-fomni or vital.   Python 3 and git, no packages.
 
-  python3 tools/apply_to_fork.py PATH/TO/YOUR/FORK
+  python3 tools/apply_to_fork.py PATH/TO/YOUR/FORK [BRANCH]
 
-It makes a NEW branch (sloop-wave-omni) in that clone, replaces the branch's files with this tree and commits.
+It makes a NEW branch (BRANCH, default sloop-wave-omni) in that clone, replaces the branch's files with this tree and commits.
 Your other branches are not touched, and nothing is pushed: it prints the push command.
 """
 import shutil
@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
-BRANCH = "sloop-wave-omni"
+BRANCH = sys.argv[2] if len(sys.argv) == 3 else "sloop-wave-omni"
 SKIP = {".git", "build", "__pycache__", ".DS_Store"}
 
 
@@ -25,7 +25,7 @@ def git(repo, *args, check=True):
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         raise SystemExit(__doc__)
     repo = Path(sys.argv[1]).resolve()
     if not (repo / ".git").exists():

@@ -35,6 +35,21 @@ python3 tools/fm1_install.py fm1-sloop-wave-omni.fwsc
 Or serve the artifact's `installer-site` folder (`python3 -m http.server 8000 --directory installer-site`) and open
 `http://localhost:8000/webapp/installer/` in Chrome or Edge.
 
+## The HOME button: a screen for the sound you are playing
+
+Press **HOME** to get the TRACKS screen. Press **HOME** again and, if the selected track is an OMNI track or a WAVE
+sound, you get a screen for it; **SELECT** steps through its pages; **HOME** once more is the visualiser, and once
+more the TRACKS screen. On any other track HOME goes straight to the visualiser, as in SLOOP.
+
+* **OMNI chord map** (after FoMni's home screen): the chord, its notes, the 16 strings, and the 11 chord buttons
+  named as the black keys play them (`-` under a name is minor, `7` a 7th). The sounding chord is filled and the strings
+  you play light up. Hold ENV or LFO and the names change. KNOB 1 is the strings' track, 2 the strum, 3 the
+  transposition, 4 the arp for the chords.
+* **WAVE screen**: the waveform being played, drawn with the warp, and where the morph is in the table. Row **A**
+  (KNOB 1 to 4): TABLE, MORPH, WARP, AMOUNT. Press **SELECT** for row **B**: DETUNE, CUTOFF, RESO, ENV>AMT.
+
+If the OMNI track's own sound is WAVE, SELECT goes chord map, WAVE row A, row B and round.
+
 ## OMNI mode
 
 Select the track whose sound the **chords** should use (turn ALGORITHM). Hold **SEL** and turn **KNOB 1** (CHORD)
@@ -59,7 +74,8 @@ A good start: track 2 with the preset `OMNI ORGAN` set to `OMNI>1`, and track 1 
 
 ## WAVE engine
 
-Choose it like any engine, or browse the `WT …` and `OMNI …` presets.
+Choose it like any engine, or browse the `WT …` and `OMNI …` presets. The easy way to play with it: select the
+track and press **HOME twice** for the WAVE screen above. (The same eight values are on EDIT 1 and EDIT 2.)
 
 | Knob | Does |
 | --- | --- |

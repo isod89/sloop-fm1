@@ -1126,7 +1126,8 @@ UI_SMALL static void omni_ui_poll(uint32_t notes)
         omni_msg = 0;
         str_cpy(b, N_NOTE[omni_root % 12u], 4);
         str_cpy(b + str_len(b), SUF[omni_type & 3u], 6);
-        ui_say("CHORD ", b);
+        if (!perf_on)                                   /* (the chord map shows it) */
+            ui_say("CHORD ", b);
     }
     for (i = 0; i < 2u; i++) {
         uint32_t d = (fm1_in.buttons & omni_mod_bit[i]) != 0u;
@@ -1239,10 +1240,14 @@ UI_SMALL static void ui_input(void)
     }
 #endif
     if (home == BT_TAP) {                               /* HOME acts on release: a hold opens the menu */
-        if (!ui.home && cur_page()->scope == SC_TRK && !vis_on)
-            vis_open();                                 /* HOME on HOME: the visualiser (ui_vis.c) */
-        else {
+        if (!ui.home && cur_page()->scope == SC_TRK && !vis_on && !perf_on && perf_mask())
+            perf_open();                                /* HOME on HOME: this track's screen (ui_perf.c) .. */
+        else if (!ui.home && cur_page()->scope == SC_TRK && !vis_on) {
+            perf_on = 0;
+            vis_open();                                 /* .. then the visualiser (ui_vis.c) */
+        } else {
             vis_on = 0;                                 /* (HOME again: back to the TRACKS screen) */
+            perf_on = 0;
             go_home();
         }
     }
@@ -1320,6 +1325,8 @@ UI_SMALL static void ui_input(void)
     }
     if ((s = panel_enc(EN_ALGO)) != 0 && !ft_on)     /* ALGORITHM: the selected track, on every page (not in a take) */
         track_select((uint32_t)clamp((int32_t)song.sel + (s > 0 ? 1 : -1), 0, NTRK - 1));
+    if (perf_shown() && !rec_wait && !ft_on)
+        perf_input();                                   /* the OMNI / WAVE screen: SELECT its page, KNOB 1..4 */
     if (vis_shown() && !rec_wait && !ft_on) {           /* the visualiser: SELECT its style; KNOB 1..4 (the TRACKS
                                                          * screen's, out of sight) do nothing */
         if ((s = panel_enc(EN_SELECT)) != 0)

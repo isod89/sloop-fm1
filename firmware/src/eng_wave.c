@@ -139,6 +139,76 @@ static inline __attribute__((always_inline)) void wave_body(track_t *t, voice_t 
     v->s[1] = ic2;
 }
 
+/* the warp's settings for the amount amt (0..127 << 8), by Vital's formulas; the return value is how much the warp
+ * speeds up the phase (Q12: SYNC, FORM and PW read the cycle faster), which picks the band-limited copy */
+static uint32_t wave_warp_set(uint32_t mode, int32_t amt, wave_warp_t *k)
+{
+    uint32_t mul = 4096u;
+    k->a = 4096;
+    k->b = k->c = 0;
+    switch (mode) {
+    case WW_SYNC:
+    case WW_FORM: {                                          /* Vital: ratio 2^((amount - 1/2) * 8) */
+        uint32_t r = pow2_q16(((amt - (64 << 8)) * 3) / 64) >> 4;      /* Q12; 1536 steps over the range */
+        k->a = (int32_t)r;
+        mul = r;
+        break;
+    }
+    case WW_QUANT: {                                         /* Vital: 2^((1 - amount)^3 * .85 * 32 + 1) steps */
+        int32_t x = 32767 - (amt * 32767) / (127 << 8), x3 = mulq15(mulq15(x, x), x);
+        int32_t e192 = (int32_t)(((uint32_t)x3 * 5222u) >> 15) + 192;      /* 27.2 octaves + 1, in 1/192 */
+        uint32_t levels = e192 >= 14 * 192 ? 16384u : pow2_q16(e192) >> 16;
+        k->a = (int32_t)(levels < 2u ? 2u : levels);
+        k->b = (int32_t)(0xFFFFFFFFu / (uint32_t)k->a);
+        break;
+    }
+    case WW_BEND: {
+        int32_t a = (amt * 4096) / (127 << 8), off = 2 * (a - ((a * a) >> 12));
+        k->a = 3 * a + off;
+        k->b = 3 * a - off;
+        break;
+    }
+    case WW_SQZ: {                                           /* d = amount * 1.9 + 0.05, Q14 */
+        int32_t d = 819 + (int32_t)(((uint32_t)amt * 31130u) / (127u << 8));
+        k->a = d;
+        k->b = (1 << 28) / d;
+        k->c = (1 << 28) / (32768 - d);
+        break;
+    }
+    case WW_PW: {                                            /* d = 1 / (1 - amount), Q8 */
+        int32_t r = (127 << 8) - amt;
+        k->a = ((127 << 8) * 256) / (r < 600 ? 600 : r);
+        mul = (uint32_t)k->a << 4;
+        break;
+    }
+    default:
+        break;
+    }
+    return mul;
+}
+
+/* the cycle as the oscillator plays it (warp included), for the WAVE screen: n points, -32768..32767 */
+static void wave_preview(uint32_t table, int32_t pos, uint32_t mode, int32_t amt, int16_t *out, uint32_t n)
+{
+    wave_warp_t k;
+    uint32_t fp = (uint32_t)clamp(pos, 0, 127 << 8) * (WT_FRAMES - 1u) / 127u, f0, f1, i;
+    int32_t mf = (int32_t)(fp & 255u);
+    const int16_t *fa, *fb;
+    table = table < WT_COUNT ? table : WT_COUNT - 1u;
+    mode = mode < WW_COUNT ? mode : WW_COUNT - 1u;
+    f0 = fp >> 8;
+    f1 = f0 + 1u < WT_FRAMES ? f0 + 1u : f0;
+    fa = WT_DATA[table][f0];
+    fb = WT_DATA[table][f1];
+    wave_warp_set(mode, clamp(amt, 0, 127 << 8), &k);
+    for (i = 0; i < n; i++) {
+        int32_t w = 32767, v;
+        uint32_t q = wave_warp((uint32_t)(((uint64_t)i << 32) / n), mode, &k, &w);
+        v = wave_read(fa, fb, WT_MIP_BITS[0], q, mf);
+        out[i] = (int16_t)(mode == WW_FORM || mode == WW_PW ? mulq15(v, w) : v);
+    }
+}
+
 static void wave_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     const int16_t *p = t->p, *fa, *fb;
@@ -146,46 +216,11 @@ static void wave_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     int32_t pos = clamp((p[P_E1] << 8) + m->shape - (64 << 8), 0, 127 << 8);
     int32_t amt = clamp((p[P_E3] << 8) + ((m->envq15 * p[P_E7]) >> 7), 0, 127 << 8);
     uint32_t fp = (uint32_t)pos * (WT_FRAMES - 1u) / 127u;  /* frame position, Q8 */
-    uint32_t f0 = fp >> 8, f1 = f0 + 1u < WT_FRAMES ? f0 + 1u : f0, mip, inc_eff = m->inc;
-    wave_warp_t k = {4096, 0, 0};
-    switch (mode) {
-    case WW_SYNC:
-    case WW_FORM: {                                          /* Vital: ratio 2^((amount - 1/2) * 8) */
-        uint32_t r = pow2_q16(((amt - (64 << 8)) * 3) / 64) >> 4;      /* Q12; 1536 steps over the range */
-        k.a = (int32_t)r;
-        inc_eff = (uint32_t)(((uint64_t)m->inc * r) >> 12);
-        break;
-    }
-    case WW_QUANT: {                                         /* Vital: 2^((1 - amount)^3 * .85 * 32 + 1) steps */
-        int32_t x = 32767 - (amt * 32767) / (127 << 8), x3 = mulq15(mulq15(x, x), x);
-        int32_t e192 = (int32_t)(((uint32_t)x3 * 5222u) >> 15) + 192;      /* 27.2 octaves + 1, in 1/192 */
-        uint32_t levels = e192 >= 14 * 192 ? 16384u : pow2_q16(e192) >> 16;
-        k.a = (int32_t)(levels < 2u ? 2u : levels);
-        k.b = (int32_t)(0xFFFFFFFFu / (uint32_t)k.a);
-        break;
-    }
-    case WW_BEND: {
-        int32_t a = (amt * 4096) / (127 << 8), off = 2 * (a - ((a * a) >> 12));
-        k.a = 3 * a + off;
-        k.b = 3 * a - off;
-        break;
-    }
-    case WW_SQZ: {                                           /* d = amount * 1.9 + 0.05, Q14 */
-        int32_t d = 819 + (int32_t)(((uint32_t)amt * 31130u) / (127u << 8));
-        k.a = d;
-        k.b = (1 << 28) / d;
-        k.c = (1 << 28) / (32768 - d);
-        break;
-    }
-    case WW_PW: {                                            /* d = 1 / (1 - amount), Q8 */
-        int32_t r = (127 << 8) - amt;
-        k.a = ((127 << 8) * 256) / (r < 600 ? 600 : r);
-        inc_eff = (uint32_t)(((uint64_t)m->inc * (uint32_t)k.a) >> 8);
-        break;
-    }
-    default:
-        break;
-    }
+    uint32_t f0 = fp >> 8, f1 = f0 + 1u < WT_FRAMES ? f0 + 1u : f0, mip, inc_eff = m->inc, mul;
+    wave_warp_t k;
+    mul = wave_warp_set(mode, amt, &k);
+    if (mul != 4096u)
+        inc_eff = (uint32_t)(((uint64_t)m->inc * mul) >> 12);
     mip = wave_mip(inc_eff);
     fa = WT_DATA[table][f0] + WT_MIP_OFF[mip];
     fb = WT_DATA[table][f1] + WT_MIP_OFF[mip];
