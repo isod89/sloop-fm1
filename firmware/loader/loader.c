@@ -17,7 +17,7 @@
 #include "fm1_time.h"
 #include "fm1_sys.h"
 /* the loader may write the app area and erase update records; never the head */
-#define FL_RANGE_OK(off, n) (FL_IN(off, n, 0x4000u, 0x93000u) || FL_IN(off, n, 0x93000u, 0xFC000u))
+#define FL_RANGE_OK(off, n) (FL_IN(off, n, 0x4000u, FL_APP_END) || FL_IN(off, n, FL_APP_END, 0xFC000u))   /* fm1_app_area.h */
 #include "fm1_flash.h"
 #include "../src/libc.c"
 #include "../src/usb.c"

@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include "fm1_xip.h"
 #include "fm1_flash_id.h"            /* FL_JEDEC_OK: the flash parts the FM-1 ships with */
+#include "fm1_app_area.h"            /* FL_APP_END: where the app area ends and the plain window starts */
 
 #define RAMFN  __attribute__((section(".ram_text"), noinline, used))
 #define RAMINL static inline __attribute__((always_inline))
@@ -219,15 +220,17 @@ static RAMFN int fl_read_ram(uint32_t off, uint8_t *dst, uint32_t n)   /* 0x0B f
 /* ---- XIP side (normal .text) ---- */
 
 /* Once at boot, before any XIP read of the data region: map the data area
- * as an unencrypted XIP window (as the SDK's IOCTL_SET_VM_INFO does). */
+ * as an unencrypted XIP window (as the SDK's IOCTL_SET_VM_INFO does). It starts at the app area's end
+ * (fm1_app_area.h): the code below it stays decrypted. */
 static void fl_plain_window_init(void)
 {
     SFCENC_CON &= (uint8_t)~2u;
-    SFCENC_UNENC_L = FL_XIP(0x93000u);            /* 0x0208F000 */
+    SFCENC_UNENC_L = FL_XIP(FL_APP_END);          /* 0x02093000 (2.8.5: 0x0208F000) */
     SFCENC_UNENC_H = 0x07FFFFFFu;
     SFCENC_CON |= 2u;
     __asm__ volatile("cli" ::: "memory");
-    fl_inval(0x93000u, 0x100000u - 0x93000u);     /* drop any decrypted lines */
+    fl_inval(FL_APP_END_OLD, 0x100000u - FL_APP_END_OLD);   /* drop any cached lines: from 0x93000, which a warm
+                                                             * boot from a 2.8.5 could have cached plain */
     __asm__ volatile("csync\n\tsti" ::: "memory");
 }
 

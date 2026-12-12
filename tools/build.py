@@ -253,6 +253,18 @@ def check(img, syms, dis, rt):
                 errors.append(f"reference to ROM address {val:#010x}")
     if len(img) > APP_SLOT:
         errors.append(f"image {len(img)} B exceeds the app slot")
+    ld = (FW / "app.ld").read_text()               # the linker's XIP length = the packager's app slot (fm1_app_area.h)
+    mx = re.search(r"XIP\s+\(rx\)\s*:\s*ORIGIN = 0x02000120, LENGTH = (0x[0-9A-Fa-f]+)", ld)
+    if not mx or int(mx.group(1), 16) != APP_SLOT:
+        errors.append(f"app.ld XIP LENGTH {mx.group(1) if mx else '?'} != the app slot {APP_SLOT:#x} "
+                      f"(FL_APP_END {fm1pkg_make.APP_END:#x} - 0x5044)")
+    old_end = APP_XIP + (0x93000 - 0x4120)            # XIP address of flash 0x93000, 2.8.5's app area end
+    smp = re.search(r"^([0-9a-f]+) .*\s_smp_start$", syms, re.M)
+    if not smp or int(smp.group(1), 16) > old_end:  # code and load images all below it (app.ld .smp_data)
+        errors.append(f"code or a load image passes 0x93000 (_smp_start {smp.group(1) if smp else '?'}): only the "
+                      "samples may (a 2.8.5 loader writes no further)")
+    elif len(img) > old_end - APP_XIP:
+        notes.append(f"app area past 0x93000: {len(img) - (old_end - APP_XIP)} B, all of it sample data")
 
     def sym(name):
         mm = re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M)
