@@ -100,8 +100,11 @@ run "second core, host double: a thread (CORES=2)" env CORES=2 "$OUT/cpu1_test"
 run "second core, host double: a thread with random delays (CORES=2 CHAOS=7)" env CORES=2 CHAOS=7 "$OUT/cpu1_test"
 run "second core, host double: a lost job, the hold and the fallback (CPU1_TIMEOUT_AT=777)" env CORES=2 CPU1_TIMEOUT_AT=777 "$OUT/cpu1_test"
 TSAN="${CC_UB:-cc} -O1 -g -w -fsanitize=thread -Ifirmware/src"
+# gcc 13's ThreadSanitizer (Ubuntu 24.04's cc) stops on "unexpected memory mapping" under the address randomisation of
+# recent kernels (clang 18's turns it off by itself): its runs go without it where setarch can (Linux), else as they are
+NOASLR=; setarch "$(uname -m)" -R true 2>/dev/null && NOASLR="setarch $(uname -m) -R"
 if $TSAN -o "$OUT/cpu1_tsan" tests/cpu1_test.c 2>/dev/null; then
-    run "second core, host double under ThreadSanitizer (CORES=2 CHAOS=3)" env CORES=2 CHAOS=3 "$OUT/cpu1_tsan"
+    run "second core, host double under ThreadSanitizer (CORES=2 CHAOS=3)" $NOASLR env CORES=2 CHAOS=3 "$OUT/cpu1_tsan"
 else
     echo "(cpu1 under TSan: this compiler has no ThreadSanitizer, skipped)"
 fi
