@@ -252,12 +252,18 @@ UI_SMALL static void fm1_main(void)
     }
     fm1_delay_ms(900);                                  /* (the logo stays a moment) */
     lcd_fill(0, 0, 240, 240, C_BLACK);
+#if FELUCCA_BT
+    bt_boot();                                          /* Bluetooth, if it was switched on (bt.c) */
+#endif
 
     healthy_since = fm1_ms;
     for (;;) {
         uint32_t m = fm1_ms;
         fm1_wdt_feed();
         usb_retry(fm1_ms);
+#if FELUCCA_BT
+        bt_poll();                                      /* Bluetooth's main-loop half (bt.c) */
+#endif
         if ((uint32_t)(m - healthy_since) >= 30000u && bootguard.pending) {
             bootguard_clear(&bootguard);     /* 30 s of this boot, even if TIMER4 survived reset */
         }
@@ -310,6 +316,9 @@ UI_SMALL static void fm1_main(void)
                 usb_detach();
                 fm1_delay_ms(30);
                 bootguard.pending = 0;                  /* intentional reset: not a failed boot */
+#if FELUCCA_BT
+                radio_clean_exit();                     /* (nor a failed Bluetooth run) */
+#endif
                 fm1_enter_uboot();
             }
         }
@@ -339,6 +348,9 @@ UI_SMALL static void fm1_main(void)
             usb_detach();
             fm1_delay_ms(30);
             bootguard.pending = 0;
+#if FELUCCA_BT
+            radio_clean_exit();
+#endif
             fm1_enter_uboot();
         }
 #if FELUCCA_CDC
@@ -359,6 +371,9 @@ UI_SMALL static void fm1_main(void)
 #endif
         felucca_dbg.stage = 9;
         while (fm1_ms - m < 15u) {                               /* ~60 UI frames/s at most */
+#if FELUCCA_BT
+            bt_poll();
+#endif
             ui_input();
 #if FELUCCA_OTA
             ed_service();                       /* editor replies without waiting for the next frame */

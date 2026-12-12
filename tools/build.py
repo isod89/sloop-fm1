@@ -178,9 +178,14 @@ def build_loader():
 # ---- app
 
 def build_app():
-    flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen"]
+    flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen", "-Ifirmware/src/bt",
+             "-Ifirmware/bt/ble", "-Ifirmware/bt/br"]   # (the Bluetooth stack: firmware/bt, its glue src/bt)
+    rf = GEN / "ble_rf_tables.h"                  # the radio's start-up program (fm1_ble_rf.h includes it; as fm1-base)
+    tables = (FW / "hal" / "ble_rf_tables_v15.h").read_bytes()
+    if not rf.exists() or rf.read_bytes() != tables:
+        rf.write_bytes(tables)
     for flag in ("FELUCCA_FLASH", "FELUCCA_OTA", "FELUCCA_OTA_DRYRUN", "FELUCCA_CDC", "FELUCCA_UART",
-                 "FELUCCA_ICONS", "FELUCCA_SLICE", "FELUCCA_CPU1", "FELUCCA_LOGO_TEXT"):
+                 "FELUCCA_ICONS", "FELUCCA_SLICE", "FELUCCA_CPU1", "FELUCCA_LOGO_TEXT", "FELUCCA_BT"):
         v = os.environ.get(flag)    # unset: the default in firmware/src/felucca.c
         if v in ("0", "1"):
             flags.append(f"-D{flag}={v}")

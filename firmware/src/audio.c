@@ -67,8 +67,18 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
         uac_render_start();
         usb_full_now = (uint8_t)(usb_full && uac.feed);  /* menu USB AUDIO = FULL, while the computer records */
 #endif
+#if FELUCCA_BT
+        if (bt_render_hold())                           /* (bt.c: the radio's start, a second: nothing read from the
+                                                         * flash meanwhile, silence) */
+            for (b = 0; b < HALF_WORDS; b++)
+                o[b] = 0;
+        else
+#endif
         for (b = 0; b < HALF_FRAMES; b += CTL)
             audio_block(o + 2u * b, CTL);
+#if FELUCCA_BT
+        bt_audio_out(o, HALF_FRAMES);                   /* (bt.c: to the headphones while they play; muted here then) */
+#endif
         fm1_audio_ack_half();
         audio_halves++;
 #if FELUCCA_CPU1
