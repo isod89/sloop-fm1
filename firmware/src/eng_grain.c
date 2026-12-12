@@ -80,6 +80,7 @@ typedef struct {
     uint32_t left;               /* output samples to go */
     int32_t a, b;                /* the two source samples around the read position */
     int32_t pred, idx;           /* ADPCM state (forward) */
+    uint32_t cur;                /* the decoder's cursor (forward; a built-in set: eng_sample.c smp_code_next) */
     uint32_t rlo;                /* reverse: the source index of rb[0] */
     int32_t gain;                /* Q15 */
     uint8_t owner;               /* voice index + 1, 0 = free */
@@ -112,10 +113,10 @@ static uint32_t gr_stamp(uint32_t src)
 static inline uint32_t gr_rnd(gr_part_t *P) { return noise32(&P->rng); }
 static inline uint32_t gr_scale(uint32_t n, uint32_t f16) { return (n >> 16) * f16 + (((n & 0xFFFFu) * f16) >> 16); }
 
-/* one IMA ADPCM sample of zone z at index pos */
-static inline int32_t gr_dec(const smp_zone_t *z, uint32_t pos, int32_t *pred, int32_t *idx)
+/* one IMA ADPCM sample of zone z at index pos (pos one past the last decoded, or a block start; cur: its cursor) */
+static inline int32_t gr_dec(const smp_zone_t *z, uint32_t pos, int32_t *pred, int32_t *idx, uint32_t *cur)
 {
-    uint32_t b = SMP_DATA[z->off + (pos >> 1)], code = (pos & 1u) ? (b >> 4) : (b & 15u);
+    uint32_t code = smp_nib(z, pos, cur);
     int32_t step = IMA_STEP[*idx], vd = step >> 3;
     if (code & 4u)
         vd += step;
@@ -168,7 +169,7 @@ static void gr_reset(gr_part_t *P, uint32_t src, uint32_t stamp)
 /* one index entry: the zone of a sounding voice first, else the first one not done */
 static void gr_build(gr_part_t *P, const track_t *t)
 {
-    uint32_t i, zl = GR_MAXZ, k, e, pos;
+    uint32_t i, zl = GR_MAXZ, k, e, pos, cur;
     int32_t pred, idx;
     const smp_zone_t *z;
     for (i = 0; i < GR_POLY && zl == GR_MAXZ; i++) {
@@ -187,31 +188,34 @@ static void gr_build(gr_part_t *P, const track_t *t)
     pred = P->ipred[e];
     idx = P->iidx[e];
     pos = (k - 1u) << GR_SEG_LOG2;
+    cur = smp_cur_at(z, pos);
     for (i = 0; i < GR_SEG; i++)
-        gr_dec(z, pos + i, &pred, &idx);
+        gr_dec(z, pos + i, &pred, &idx, &cur);
     P->ipred[e + 1u] = (int16_t)pred;
     P->iidx[e + 1u] = (uint8_t)idx;
     P->zdone[zl] = (uint16_t)(k + 1u);
 }
 
 /* the decoder at sample p of zone zl (p's entry must be built) */
-static void gr_seek(const gr_part_t *P, const smp_zone_t *z, uint32_t zl, uint32_t p, int32_t *pred, int32_t *idx)
+static void gr_seek(const gr_part_t *P, const smp_zone_t *z, uint32_t zl, uint32_t p, int32_t *pred, int32_t *idx,
+                    uint32_t *cur)
 {
     uint32_t e = P->zbase[zl] + (p >> GR_SEG_LOG2), q;
     *pred = P->ipred[e];
     *idx = P->iidx[e];
+    *cur = smp_cur_at(z, p & ~(GR_SEG - 1u));       /* (GR_SEG: smp_code.py's block) */
     for (q = p & ~(GR_SEG - 1u); q < p; q++)
-        gr_dec(z, q, pred, idx);
+        gr_dec(z, q, pred, idx, cur);
 }
 
 /* reverse: decode [hi - GR_RB + 1, hi] into the grain's window */
 static void gr_fill(const gr_part_t *P, gr_grain_t *g, int16_t *rb, uint32_t zl, uint32_t hi)
 {
-    uint32_t lo = hi >= GR_RB - 1u ? hi - (GR_RB - 1u) : 0u, q;
+    uint32_t lo = hi >= GR_RB - 1u ? hi - (GR_RB - 1u) : 0u, q, cur;
     int32_t pred, idx;
-    gr_seek(P, g->z, zl, lo, &pred, &idx);
+    gr_seek(P, g->z, zl, lo, &pred, &idx, &cur);
     for (q = lo; q <= hi; q++)
-        rb[q - lo] = (int16_t)gr_dec(g->z, q, &pred, &idx);
+        rb[q - lo] = (int16_t)gr_dec(g->z, q, &pred, &idx, &cur);
     g->rlo = lo;
 }
 
@@ -287,9 +291,9 @@ static void gr_spawn(gr_part_t *P, const track_t *t, uint32_t vi, uint32_t zl, u
         g->a = rb[g->pos - g->rlo];
         g->b = rb[g->pos + 1u - g->rlo];
     } else {
-        gr_seek(P, z, zl, (uint32_t)pos, &g->pred, &g->idx);
-        g->a = gr_dec(z, (uint32_t)pos, &g->pred, &g->idx);
-        g->b = gr_dec(z, (uint32_t)pos + 1u, &g->pred, &g->idx);
+        gr_seek(P, z, zl, (uint32_t)pos, &g->pred, &g->idx, &g->cur);
+        g->a = gr_dec(z, (uint32_t)pos, &g->pred, &g->idx, &g->cur);
+        g->b = gr_dec(z, (uint32_t)pos + 1u, &g->pred, &g->idx, &g->cur);
         g->pos = (uint32_t)pos + 2u;
     }
 }
@@ -315,6 +319,7 @@ static int gr_run(gr_part_t *P, gr_grain_t *g, int32_t *acc, uint32_t n)
     dq = m == CTL ? ((w1 - w0) * 1024) >> CTL_LOG2 : m ? (w1 - w0) * 1024 / (int32_t)m : 0;
     if (!g->rev) {
         int32_t pred = g->pred, idx = g->idx;
+        uint32_t cur = g->cur;
         for (i = 0; i < m; i++) {
             int32_t s = a + (((b - a) * (frac >> 1)) >> 15);
             acc[i] += (s * (wq >> 10)) >> 15;
@@ -323,11 +328,12 @@ static int gr_run(gr_part_t *P, gr_grain_t *g, int32_t *acc, uint32_t n)
             while (frac >= 65536) {
                 frac -= 65536;
                 a = b;
-                b = pos < z->n ? gr_dec(z, pos++, &pred, &idx) : a;
+                b = pos < z->n ? gr_dec(z, pos++, &pred, &idx, &cur) : a;
             }
         }
         g->pred = pred;
         g->idx = idx;
+        g->cur = cur;
     } else {
         int16_t *rb = P->rb[g - P->g];
         for (i = 0; i < m; i++) {

@@ -81,6 +81,10 @@ static void fm1_irq_attach(uint32_t n, void (*h)(void), uint32_t prio)   /* IRQs
     FM1_ICFG(n) = (FM1_ICFG(n) & ~(0xFu << sh)) | ((((prio & 7u) << 1) | 1u) << sh);
 }
 static void fm1_irq_mask(uint32_t n) { FM1_ICFG(n) &= ~(1u << ((n & 7u) * 4u)); }
+/* (the Bluetooth port, as felucca-bsp's chip/fm1_irq.h: fm1_bredr.h unmasks its vectors for a run; the radio's crash note
+ * reads the uptime from TIMER4) */
+static void fm1_irq_unmask(uint32_t n) { FM1_ICFG(n) |= 1u << ((n & 7u) * 4u); }
+static inline uint32_t fm1_uptime_ms(void) { return *(volatile uint32_t *)0x10804u / 24000u; }
 
 static void fm1_irq_enable_all(void)
 {

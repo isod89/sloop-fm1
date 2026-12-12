@@ -13,7 +13,7 @@
  * 0x01C7FD50.. is reserved: boot_info, boot-state mailbox, vector table. */
 MEMORY
 {
-    XIP    (rx)  : ORIGIN = 0x02000120, LENGTH = 0x8DFBC
+    XIP    (rx)  : ORIGIN = 0x02000120, LENGTH = 0x91FBC   /* FL_APP_END - 0x5044 (hal/fm1_app_area.h; 2.8.5: 0x8DFBC) */
     RAMTEXT (rwx): ORIGIN = 0x01C00000, LENGTH = 0x7F00
     RAM    (rwx) : ORIGIN = 0x01C08000, LENGTH = 96K
     POOL   (rw)  : ORIGIN = 0x01C20000, LENGTH = 0x54000
@@ -32,10 +32,14 @@ SECTIONS
     .lowram (NOLOAD) : { . = ALIGN(8); _lr_start = .; *(.bss.c1stack) *(.lowram*) . = ALIGN(4); _lr_end = .; } > RAMTEXT
     .data : { . = ALIGN(4); _data_start = .; *(.data*) *(.sdata*) . = ALIGN(4); _data_end = .; } > RAM AT > XIP
     _data_load = LOADADDR(.data);
+    /* the built-in samples (eng_sample.c SMP_DATA, coded) last: what lies past the 2.8.5 app area's end (0x93000) is
+     * sample data, never code or a load image (tools/build.py checks), so an install by a loader that stops there
+     * (2.8.5's) can only spoil the end of a sample, and the firmware still starts and can be installed again */
+    .smp_data : { . = ALIGN(4); _smp_start = .; KEEP(*(.smp_data*)) . = ALIGN(4); _smp_end = .; } > XIP
     .bss (NOLOAD) : { _bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); _bss_end = .; } > RAM
     .pool (NOLOAD) : { _pool_start = .; *(.pool*) . = ALIGN(4); _pool_end = .; } > POOL
     /* (SLOOP 2.8.3) .noinit.c1bar (fm1_cpu1.h, one core until power-off) after the others: none of them moves */
-    .noinit (NOLOAD) : { *(.noinit) *(.noinit.*) } > NOINIT
+    .noinit (NOLOAD) : { *(.noinit) *(.noinit.c1bar) *(.noinit.*) } > NOINIT   /* (Bluetooth's .noinit.bt after c1bar) */
     _guard0 = 0x01C74000; _ustack_lo = 0x01C74100; _ustack_top = 0x01C7A000;
     _guard1 = 0x01C7A000; _sstack_lo = 0x01C7A100; _sstack_top = 0x01C7C000;
     /DISCARD/ : { *(.comment) *(.note*) }

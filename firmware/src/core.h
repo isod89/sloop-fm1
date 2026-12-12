@@ -402,6 +402,28 @@ static int trk_silent(const track_t *t)
     return t->p[P_MUTE] || (song.solo && !((song.solo >> i) & 1u));
 }
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")   /* slot store before the index update */
+#ifndef FELUCCA_BT
+#define FELUCCA_BT 0             /* Bluetooth MIDI and audio (bt.c): the firmware sets 1 (felucca.c), the host tests 0 */
+#endif
+#if FELUCCA_BT                   /* (bt.c comes late in the unity build: usb.c and audio.c call these) */
+static void bt_midi_out(uint32_t pkt);
+static int bt_render_hold(void);
+static void bt_audio_out(int32_t *o, uint32_t n);
+static void radio_clean_exit(void);               /* an intentional reset: not a failed Bluetooth run (felucca.c ota_commit) */
+static int bt_midi_on(void);                      /* MENU > BT (ui_menu.c) */
+static int bt_audio_on(void);
+static void bt_set(int midi, int audio);
+static const char *bt_midi_status(void);
+static const char *bt_audio_status(void);
+static uint32_t bt_dev_count(void);
+static uint32_t bt_known_count(void);
+static int bt_dev_name(uint32_t i, char *name);
+static void bt_dev_use(uint32_t i);
+static void bt_forget(uint32_t i);
+static void bt_search(void);
+static int bt_searching(void);
+static uint32_t bt_sig(void);
+#endif
 static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIMER5 ISR in main.c) */
 /* Two early failed boots -> USB recovery; recovery reset -> mask-ROM UBOOT. */
 #include "bootguard.h"
