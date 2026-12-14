@@ -72,6 +72,18 @@ static void recovery_main(void)
     draw_text_box(0, 124, 240, &FONT_S,
                   flash_ok ? "OPEN THE INSTALLER" : "UNKNOWN FLASH", C_WHITE, 1);
     draw_text_box(0, 164, 240, &FONT_S, "AUDIO OFF", C_WHITE, 1);
+#if FELUCCA_WIFI
+    {
+        static const char H[16] = "0123456789ABCDEF";
+        char d[16] = "R:00 F:0 K:0";
+        uint32_t rst = fm1_boot.p3_rst, failed = bootguard.failed, k = fm1_in.buttons & 3u;
+        d[2] = H[(rst >> 4) & 15u];
+        d[3] = H[rst & 15u];
+        d[7] = (char)('0' + (failed > 9u ? 9u : failed));
+        d[11] = (char)('0' + k);
+        draw_text_box(0, 200, 240, &FONT_S, d, RGB(160, 160, 160), 1);
+    }
+#endif
     lcd_sync();
     usb_start();
     for (;;) recovery_step();

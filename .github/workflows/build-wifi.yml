@@ -1,0 +1,69 @@
+name: Build SLOOP Wi-Fi Firmware
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pil xz-utils curl gcc
+
+      - name: Cache JieLi toolchain & AC79 SDK
+        id: cache-tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/jieli-tools
+            ~/fw-AC79_AIoT_SDK
+          key: jieli-ac79-v1.2.1-v1
+
+      - name: Download JieLi toolchain & AC79 SDK
+        if: steps.cache-tools.outputs.cache-hit != 'true'
+        run: |
+          sh tools/get_toolchain.sh ~/jieli-tools
+          git clone --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 \
+            https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git ~/fw-AC79_AIoT_SDK || \
+          git clone --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 \
+            https://github.com/Jieli-Tech/fw-AC79_AIoT_SDK.git ~/fw-AC79_AIoT_SDK
+
+      - name: Build SLOOP Wi-Fi firmware (.fwsc)
+        env:
+          JIELI_TOOLCHAIN: /home/runner/jieli-tools/toolchain
+          AC79_SDK: /home/runner/fw-AC79_AIoT_SDK
+          FELUCCA_WIFI: "1"
+        run: |
+          sh build.sh
+          ls -lh build/felucca.fwsc
+
+      - name: Run Wi-Fi network & firmware host tests
+        run: |
+          gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tests/wifi_net_test.c -o /tmp/wifi_net_test
+          /tmp/wifi_net_test
+          gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tests/wifi_boot_test.c -o /tmp/wifi_boot_test
+          /tmp/wifi_boot_test
+          cc -O1 -Wall -Wno-unused-function tests/recovery_test.c -o /tmp/recovery_test
+          /tmp/recovery_test
+          cc -O2 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o /tmp/ui_pages_test tests/ui_pages_test.c -lm
+          mkdir -p /tmp/ui_out && /tmp/ui_pages_test /tmp/ui_out
+          cc -O2 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o /tmp/sample_pitch_test tests/sample_pitch_test.c -lm
+          /tmp/sample_pitch_test
+          cc -O1 -Wall -Wno-unused-function -o /tmp/ota_test tests/ota_test.c
+          /tmp/ota_test build/felucca.fwsc
+
+      - name: Upload SLOOP Wi-Fi firmware (.fwsc)
+        uses: actions/upload-artifact@v4
+        with:
+          name: sloop-wifi-firmware
+          path: |
+            build/felucca.fwsc
+            WIFI.md

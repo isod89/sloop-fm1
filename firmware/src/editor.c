@@ -38,6 +38,7 @@ enum { ED_INFO = 1, ED_GET, ED_SET, ED_DUMP, ED_DESC, ED_STEP_GET, ED_STEP_SET, 
 
 static uint8_t ed_out[600];
 static uint32_t ed_n;
+static uint8_t ed_wifi_cap, ed_wifi_sent;  /* 1: /api/syx captures the F0..F7 reply in ed_out[0..ed_n-1] */
 
 UI_SMALL static void ed_begin(uint32_t cmd)
 {
@@ -69,6 +70,10 @@ UI_SMALL static void ed_str(const char *s, uint32_t max)   /* ASCII, 0-terminate
 UI_SMALL static void ed_send(void)
 {
     ed_out[ed_n++] = 0xF7;
+    if (ed_wifi_cap) {
+        ed_wifi_sent = 1;
+        return;
+    }
     ota_wire_send(ed_out, ed_n);
 }
 UI_SMALL static int32_t ed_rv(const uint8_t *p) { return (int32_t)(p[0] | p[1] << 7) - 8192; }

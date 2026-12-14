@@ -888,6 +888,7 @@
       <span id="live"></span>
       <span id="mock" hidden data-t="mock"></span>
       <button id="connect" class="pri" data-t="connect" data-ic="port_usb_c"></button>
+      <button id="connect-wifi" type="button">Wi-Fi (192.168.4.1)</button>
       <div class="links"><a class="dim" href="../installer/" data-t="installer"></a><button class="lang" id="lang"></button></div>
       <button id="install" class="pri" data-t="install" hidden></button>
       <!--DL--><a class="dim" id="offline" href="sloop-editor.html" download="sloop-editor.html" data-t="offline"></a><!--/DL-->
@@ -5999,6 +6000,60 @@ async function connect() {
   }
 }
 
+function wifiHex(d) { return Array.from(d, (x) => (x < 16 ? "0" : "") + (x & 255).toString(16)).join(""); }
+function wifiUnhex(h) { const b = new Uint8Array(h.length >> 1); for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(i * 2, 2), 16); return b; }
+async function connectWifi() {
+  if (dev) return;
+  const host = String(QS.get("wifi") || "http://192.168.4.1").replace(/\/+$/, "");
+  $("connect").disabled = true;
+  $("connect-wifi").disabled = true;
+  sayK("connecting");
+  try {
+    let q = Promise.resolve();
+    const input = { id: "wifi-in", name: "SLOOP Wi-Fi", type: "input", state: "connected", onmidimessage: null };
+    const output = {
+      id: "wifi-out", name: "SLOOP Wi-Fi", type: "output", state: "connected",
+      send(d) {
+        const bytes = Uint8Array.from(d);
+        q = q.then(async () => {
+          const r = await fetch(host + "/api/syx", { method: "POST", headers: { "Content-Type": "text/plain" },
+            body: wifiHex(bytes), cache: "no-store" });
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          const j = await r.json();
+          if (j && j.d && input.onmidimessage) input.onmidimessage({ data: wifiUnhex(j.d) });
+        }).catch((e) => console.debug("wifi syx err", e));
+      },
+    };
+    const l = new Link((d) => output.send(d), {
+      timeout: 2500,
+      onUnknown: (f) => console.debug("ignored reply", f),
+      onTimeout: () => sayK("noreply"),
+      onPush: (f) => onPush(f),
+      onGap: () => { rewatch = true; },
+    });
+    input.onmidimessage = (e) => l.receive(e.data);
+    try { await l.request(req.info(), { timeout: 2500, retries: 2, quiet: true }); }
+    catch (e) { l.close(); sayK("noreply"); return; }
+    dev = { link: l, input, output, wifi: true, info: null, pdesc: [], gdesc: [], names: [], dump: null, steps: [],
+      slotUsed: [null, null, null, null], keys: null, watch: false, bank: null };
+    sets.clear();
+    setLabel($("connect"), t("disconnect"));
+    $("connect-wifi").textContent = t("disconnect") + " Wi-Fi";
+    renderLive();
+    await load(dev);
+  } catch (e) {
+    console.error(e);
+    if (dev) {
+      const timeout = /^timeout/.test(e.message);
+      disconnect();
+      sayK(timeout ? "noreply" : "error", timeout ? "" : e.message);
+    }
+  } finally {
+    $("connect").disabled = false;
+    $("connect-wifi").disabled = false;
+  }
+}
+
 function disconnect(reasonKey = "disconnected") {
   stopPreview();
   if (dev) {
@@ -6016,6 +6071,7 @@ function disconnect(reasonKey = "disconnected") {
   renderBank();
   $("version").textContent = "";
   setLabel($("connect"), t("connect"));
+  if ($("connect-wifi")) $("connect-wifi").textContent = "Wi-Fi (192.168.4.1)";
   sayK(reasonKey);
 }
 
@@ -11529,6 +11585,9 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) lvLet
 
 $("connect").addEventListener("click", () => {
   if (dev) { wantConnected = false; disconnect(); } else connect();
+});
+$("connect-wifi").addEventListener("click", () => {
+  if (dev) { wantConnected = false; disconnect(); } else connectWifi();
 });
 applyLang();
 showTab(tab);

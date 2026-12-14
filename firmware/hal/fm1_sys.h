@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * Copyright (C) 2026 Charles Vestal (fm1_power_stock, supply raise retry, felucca-bsp MPL-2.0 / GPL-3.0-only) */
 /* FM-1 system HAL: P33 access, watchdog, reset reason, reboot / UBOOT entry.
  * Call with interrupts off so nothing else touches P33.
  *
  *   fm1_reset_reason()   snapshot P3_RST_SRC / RST_SRC (call first thing)
  *   fm1_wdt_arm(t)       reset-mode watchdog, t = 0xA 1 s .. 0xF 32 s
  *   fm1_wdt_feed()       in the main loop
+ *   fm1_power_stock()    1.3 V DC-DC, VDDIOM 3.2 V, WLDO12_AUTO 0xC0
  *   fm1_reboot()         chip reset through P33 (P3_PR_PWR bit 4)
  *   fm1_enter_uboot()    "usb_update_mode" at 0x01C7FD80 + chip reset
  *   fm1_enter_update(p)  112-byte UPDATA_PARM record at 0x01C7FD88 + core reset
@@ -95,10 +97,51 @@ static void fm1_supply_raise(uint32_t reg, uint32_t mask, uint32_t level)
         fm1_delay_us(100);
     }
 }
-static void fm1_supplies_stock(void)              /* M-VAVE's own: 1.60 V, then 1.38 V */
+static void fm1_supplies_stock(void)              /* M-VAVE's own: 1.60 V, then 1.38 V (read back and retry) */
 {
-    fm1_supply_raise(FM1_P3_ANA_CON6, 7u, 7u);
-    fm1_supply_raise(FM1_P3_ANA_CON9, 15u, 15u);
+    uint32_t tries;
+    for (tries = 1; ; tries++) {
+        fm1_supply_raise(FM1_P3_ANA_CON6, 7u, 7u);
+        fm1_supply_raise(FM1_P3_ANA_CON9, 15u, 15u);
+        if ((fm1_vdc14() == 7u && fm1_sysvdd() == 15u) || tries == 3u)
+            break;
+    }
+}
+
+/* ----------------------------------------------------- the power setup --- */
+/* M-VAVE's power setup (V15's __hw_power_init, from felucca-bsp fm1_sys.h, Charles Vestal): moves 1.3 V from the
+ * linear regulator (P3_ANA_CON0 bit 2) onto the DC-DC (bit 3) and tunes it (ANA_CON7 0xA5, ANA_CON8 0x96), sets
+ * VDDIOM 4 (3.2 V), and puts the Wi-Fi 1.2 V regulator on automatic (WLDO12_AUTO 0xC0). Always-on P33 retains these
+ * across warm resets, so after a cold power cycle they are absent until firmware runs this. Returns 1 if DC-DC moved. */
+#define FM1_P3_ANA_CON0    0x00u                  /* bit 2 LDO13_EN, bit 3 DCDC13_EN, bit 7 RC_250k_EN */
+#define FM1_P3_ANA_CON1    0x01u
+#define FM1_P3_ANA_CON2    0x02u                  /* bit 6 VDDOK_DIS */
+#define FM1_P3_ANA_CON5    0x05u                  /* [3:0] VDDIOM, [5:4] VDDIOW, [7:6] VDDIO drive */
+#define FM1_P3_ANA_CON7    0x07u                  /* the DC-DC's bias, duty, oscillator */
+#define FM1_P3_ANA_CON8    0x08u                  /* the DC-DC's V2I, current sense, comparator, zero, ramp */
+#define FM1_P3_ANA_KEEP    0x16u
+#define FM1_P3_WLDO12_AUTO 0x74u
+static int fm1_power_stock(void)
+{
+    int moved = 0;
+    if (!(fm1_p33_read(FM1_P3_ANA_CON0) & 0x08u)) {
+        fm1_p33_or(FM1_P3_ANA_CON0, 0x04u);             /* linear regulator on */
+        fm1_delay_us(1000);
+        fm1_p33_or(FM1_P3_ANA_CON0, 0x08u);             /* DC-DC on beside it */
+        fm1_delay_us(1000);
+        fm1_p33_and(FM1_P3_ANA_CON0, (uint8_t)~0x04u);  /* linear regulator off */
+        fm1_delay_us(1000);
+        moved = 1;
+    }
+    fm1_p33_write(FM1_P3_ANA_CON1, 0x20u);
+    fm1_p33_write(FM1_P3_ANA_CON7, 0xA5u);
+    fm1_p33_write(FM1_P3_ANA_CON8, 0x96u);
+    fm1_p33_write(FM1_P3_ANA_CON5, (uint8_t)((fm1_p33_read(FM1_P3_ANA_CON5) & 0xC0u) | 4u)); /* VDDIOM 4 (3.2V) */
+    fm1_p33_or(FM1_P3_ANA_CON0, 0x80u);
+    fm1_p33_and(FM1_P3_ANA_KEEP, 0xC0u);
+    fm1_p33_or(FM1_P3_ANA_CON2, 0x40u);
+    fm1_p33_write(FM1_P3_WLDO12_AUTO, 0xC0u);
+    return moved;
 }
 
 /* ------------------------------------------------------------ watchdog --- */

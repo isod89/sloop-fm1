@@ -203,6 +203,14 @@ UI_SMALL static void fm1_main(void)
 {
     int32_t knob = 512 * 16;
     uint32_t healthy_since;
+#if FELUCCA_WIFI
+    fm1_wdt_feed();
+    fm1_power_stock();                              /* DC-DC 1.3 V, VDDIOM 3.2 V, WLDO12_AUTO 0xC0 */
+#if FELUCCA_FLASH
+    fm1_clock_stock();                              /* stock 360 MHz PLL1, whichever bootloader started us */
+#endif
+    fm1_wdt_feed();
+#endif
     persist_boot();
 #if FELUCCA_OTA
     if (flash_ok)
@@ -254,12 +262,18 @@ UI_SMALL static void fm1_main(void)
     lcd_fill(0, 0, 240, 240, C_BLACK);
 
     healthy_since = fm1_ms;
+#if FELUCCA_WIFI
+    sloop_wifi_boot(healthy_since);                 /* deferred ~1.5 s bring-up with bootguard safety net */
+#endif
     for (;;) {
         uint32_t m = fm1_ms;
         fm1_wdt_feed();
         usb_retry(fm1_ms);
         if ((uint32_t)(m - healthy_since) >= 30000u && bootguard.pending) {
             bootguard_clear(&bootguard);     /* 30 s of this boot, even if TIMER4 survived reset */
+#if FELUCCA_WIFI
+            sloop_wifi_boot_healthy();
+#endif
         }
         {
             int32_t b = fm1_adc_read(FM1_ADC_BATT);     /* battery: slow IIR */
@@ -301,6 +315,9 @@ UI_SMALL static void fm1_main(void)
                     shown = left;
                 }
             } else if (fm1_ms - t0 > 5000u) {
+#if FELUCCA_WIFI
+                sloop_wifi_stop();
+#endif
                 fm1_audio_stop();
 #if FELUCCA_ARRANGER
                 persist_flush_now();                    /* (live sections, song, project: RAM-only so far) */
@@ -318,6 +335,9 @@ UI_SMALL static void fm1_main(void)
         ota_service();                                  /* M-UPGRADE handshake */
         if (usb.ota_req) {                              /* M-UPGRADE upgrade command */
             usb.ota_req = 0;
+#if FELUCCA_WIFI
+            sloop_wifi_stop();
+#endif
             panic_req = (1u << NTRK) - 1u;               /* every track (bit per track) */
 #if FELUCCA_ARRANGER
             persist_flush_now();                        /* an update ends in a reset: RAM-only work first */
@@ -329,6 +349,9 @@ UI_SMALL static void fm1_main(void)
         }
 #endif
         if (usb.uboot_req) {                            /* SysEx F0 22 24 35 7D F7 from the host */
+#if FELUCCA_WIFI
+            sloop_wifi_stop();
+#endif
             fm1_audio_stop();
 #if FELUCCA_ARRANGER
             persist_flush_now();                    /* (live sections, song, project: RAM-only so far) */
@@ -343,6 +366,9 @@ UI_SMALL static void fm1_main(void)
         }
 #if FELUCCA_CDC
         cdc_task();
+#endif
+#if FELUCCA_WIFI
+        sloop_wifi_poll();
 #endif
         felucca_dbg.ui_frames++;
         felucca_dbg.page = ui.page;
@@ -362,6 +388,9 @@ UI_SMALL static void fm1_main(void)
             ui_input();
 #if FELUCCA_OTA
             ed_service();                       /* editor replies without waiting for the next frame */
+#endif
+#if FELUCCA_WIFI
+            sloop_wifi_poll();                  /* low-latency Wi-Fi AP & HTTP handling */
 #endif
         }
     }
