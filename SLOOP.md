@@ -517,6 +517,8 @@ A song is up to 16 steps of 4 sections, **A–D** (each holds the four tracks: s
 
 The **SONG screen** (SAVE tapped on TRACKS, or SAVE + key 16) shows the chain and edits it by hand: **KNOB 1** the step, **KNOB 2** its section, **KNOB 3** its bars, **KNOB 4** the number of steps; **REC** stores the loop into the step's section; **SAVE** (tap) saves the chain; **OCT−** loop / song; **OCT+ twice** loads a section. The four sections are the four project slots.
 
+**Per-track pattern blocks (#142).** Each song entry also has a pattern block per track: the four sections' four track slots are a shared pool of 16 blocks of 64 steps (1,024 track-steps). On the SONG screen, turn **SELECT** to open the **PAT** view; **KNOB 1–4** pick the block for tracks 1–4 at the current entry, and **AUTO** keeps the scene's own block as before. A synth track can use any synth block, the drum track any drum block. The block's LEN, DIV, SWG and GATE travel with it; the entry's scene still supplies the sounds and kit. Save loops into A–D as usual to fill the blocks. For example, four 64-step melody blocks in A–D can play as a 256-step melody across four song entries while the drum track reuses one 8-step block.
+
 ## The web editor
 
 Open it from the installer page, or with **`OPEN-EDITOR.bat`** (`http://localhost:8766/webapp/editor/`), in Chrome or Edge with the FM-1 on USB, and press **Connect**. It follows the device live (turn a knob on the FM-1, the editor moves).

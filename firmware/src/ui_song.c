@@ -2,6 +2,7 @@
 /* Compact 240 x 240 song-order editor. All changes and flash saves require
  * stopped transport. The four existing project slots are sections A..D. */
 static uint8_t song_cursor, song_store_armed, song_load_armed;
+static uint8_t song_view;      /* 0 = the order, 1 = per-track pattern blocks (#142) */
 static uint32_t song_store_t;   /* when REC or OCT+ asked for its confirmation (ms) */
 UI_SMALL static int on_song_page(void) { return !ui.home && cur_page()->scope == SC_SONG; }
 UI_SMALL static void song_sane(void)                         /* a bad chain (blank / damaged settings): defaults */
@@ -13,12 +14,103 @@ UI_SMALL static void song_sane(void)                         /* a bad chain (bla
         arr_defaults(&arrangement);
     if (song_cursor >= arrangement.count)
         song_cursor = (uint8_t)(arrangement.count - 1u);
+    arr_pat_sane();
+}
+
+/* (#142) the SONG screen's second view: which 64-step block of the shared 16-block pool (the four
+ * sections' four track slots, 1024 track-steps) each track plays at this song entry. AUTO keeps the
+ * scene's own block, as before. */
+UI_SMALL static void song_patterns_draw(void)
+{
+    uint32_t k, sig = song_cursor + 17u * arrangement_enabled + 37u * song.playing +
+                      71u * arrangement_clock.index + 127u * arrangement_clock.bar +
+                      257u * arrangement.count + 509u * song.g[G_BPM];
+    static uint32_t previous;
+    char b[16];
+    song_sane();
+    for (k = 0; k < NTRK; k++)
+        sig = sig * 31u + arr_pat[song_cursor][k];
+    for (k = 0; k < ARR_SCENES; k++)
+        sig = sig * 3u + (uint32_t)project_used(k);
+    if (!ui.force && !ui.msg_t && sig == previous) return;
+    previous = ui.msg_t ? ~sig : sig;
+    cv_begin(240, 40, C_BLACK);
+    cv_text(4, 4, &FONT_L, "PAT", C_WHITE);
+    cv_text(76, 20, &FONT_S, "ENTRY", TE_G3);
+    fmt_int(b, song_cursor + 1);
+    cv_text(236 - text_w(&FONT_S, b), 20, &FONT_S, b, C_WHITE);
+    cv_rect(0, 39, 240, 1, TE_G1);
+    cv_blit(0, 0);
+    cv_begin(240, 124, C_BLACK);
+    for (k = 0; k < NTRK; k++) {
+        int32_t x = (int32_t)k * 60;
+        char lab[4] = {'T', (char)('1' + k), 0};
+        uint8_t blk = arr_pat[song_cursor][k];
+        cv_rect(x + 4, 4, 52, 3, TE_COL[k]);
+        cv_text(x + 30 - text_w(&FONT_S, lab) / 2, 12, &FONT_S, lab, TE_G3);
+        if (blk == ARR_PAT_AUTO) {
+            cv_text(x + 30 - text_w(&FONT_S, "AUTO") / 2, 44, &FONT_S, "AUTO", TE_G3);
+            cv_text(x + 30 - text_w(&FONT_S, "SCENE") / 2, 72, &FONT_S, "SCENE", TE_G4);
+        } else {
+            uint32_t s = (blk / NTRK) & 3u, j = blk % NTRK;
+            b[0] = (char)('A' + s); b[1] = (char)('1' + j); b[2] = 0;
+            cv_text(x + 30 - text_w(&FONT_L, b) / 2, 32, &FONT_L, b, TE_COL[k]);
+            cv_text(x + 30 - text_w(&FONT_S, project_used(s) ? "BLOCK" : "EMPTY") / 2, 72, &FONT_S,
+                    project_used(s) ? "BLOCK" : "EMPTY", project_used(s) ? TE_G4 : TE_G2);
+        }
+    }
+    cv_blit(0, 40);
+    cv_begin(240, 76, C_BLACK);
+    if (ui.msg_t) {
+        cv_rect(0, 4, 240, 30, C_WHITE);
+        cv_text((240 - text_w(&FONT_S, ui.msg)) / 2, 11, &FONT_S, ui.msg, C_BLACK);
+    } else {
+        cv_text(4, 4, &FONT_S, "K1-4: pattern block", TE_G4);
+        cv_text(4, 20, &FONT_S, "AUTO: scene's own", TE_G3);
+        cv_text(4, 36, &FONT_S, "select: order view", TE_G3);
+    }
+    cv_blit(0, 164);
+}
+
+UI_SMALL static uint8_t pat_choices(uint32_t k, uint8_t *out)
+{
+    uint32_t s, j, n = 0;
+    out[n++] = ARR_PAT_AUTO;
+    for (s = 0; s < ARR_SCENES; s++) {
+        if (!project_used(s))
+            continue;
+        if (k == TRK_DRUM) {
+            out[n++] = (uint8_t)(s * NTRK + TRK_DRUM);
+        } else {
+            for (j = 0; j < NPART; j++)
+                out[n++] = (uint8_t)(s * NTRK + j);
+        }
+    }
+    return (uint8_t)n;
+}
+UI_SMALL static uint8_t pat_cycle(uint32_t k, uint8_t cur, int32_t steps)
+{
+    uint8_t ch[ARR_SCENES * NPART + 1], n = pat_choices(k, ch);
+    uint32_t i;
+    int32_t j;
+    for (i = 0; i < n && ch[i] != cur; i++)
+        ;
+    if (i >= n)
+        i = 0;
+    j = ((int32_t)i + steps) % (int32_t)n;
+    if (j < 0)
+        j += (int32_t)n;
+    return ch[(uint32_t)j];
 }
 
 /* SONG: the chain of sections (A..D in the track colours), bars of each, where the song is */
 UI_SMALL static void song_screen_draw(void)
 {
     song_sane();
+    if (song_view) {
+        song_patterns_draw();
+        return;
+    }
     uint32_t i, start = song_cursor > 3u ? song_cursor - 3u : 0u;
     static uint32_t previous;
     const uint16_t *SC = TE_COL;                    /* the tracks' colours (2.7.2: your theme's, when it is on) */
@@ -89,7 +181,11 @@ UI_SMALL static void song_screen_input(uint32_t pressed, uint32_t home)
     uint32_t k, b;
     int32_t steps;
     song_sane();
-    if (home == 1u) { go_home(); return; }       /* BT_TAP */
+    if (home == 1u) { song_view = 0; go_home(); return; }   /* BT_TAP */
+    if (panel_enc(EN_SELECT) != 0) {             /* (#142) order <-> pattern blocks */
+        song_view ^= 1u;
+        ui.force = 1;
+    }
     for (k = 0; k < NB; k++) {
         if (!((pressed >> panel.btn[k]) & 1u)) continue;
         b = k;
@@ -137,6 +233,13 @@ UI_SMALL static void song_screen_input(uint32_t pressed, uint32_t home)
         if (!steps) continue;
         song_store_armed = 0;
         song_load_armed = 0;
+        if (song_view) {                         /* (#142) per-track pattern block */
+            if (song.playing || transport_req) { ui_message("STOP FIRST"); continue; }
+            arr_pat[song_cursor][k] = pat_cycle(k, arr_pat[song_cursor][k], steps);
+            pat_dirty = 1;
+            ui.force = 1;
+            continue;
+        }
         if (k == 0) {
             song_cursor = (uint8_t)clamp(song_cursor + steps, 0, arrangement.count - 1);
             continue;
@@ -150,5 +253,5 @@ UI_SMALL static void song_screen_input(uint32_t pressed, uint32_t home)
         }
     }
     /* Unused encoders have no hidden action on this screen. */
-    panel_enc(EN_SELECT); panel_enc(EN_ALGO); panel_enc(EN_PRESET);
+    panel_enc(EN_ALGO); panel_enc(EN_PRESET);
 }

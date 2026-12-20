@@ -888,11 +888,19 @@ UI_SMALL static void fav_toggle(int add)                      /* KNOB 4 on the P
 /* (2.7) the settings' side record: the theme (40 bytes, zero: none), then the favourites (ui.c fav) with a magic and a
  * CRC. A 2.7 beta wrote the theme alone (the rest erased: no favourites); an older SLOOP never reads it */
 #define FAVS_MAGIC 0x31564146u                      /* "FAV1" */
+#if FELUCCA_ARRANGER
+#define PATS_MAGIC 0x32544150u                      /* "PAT2": per-track pattern blocks (#142) */
+#endif
 typedef struct {
     theme_t th;
     uint32_t fmagic;
     uint16_t fav[FAV_N];
     uint32_t fcrc;
+#if FELUCCA_ARRANGER
+    uint32_t pmagic;
+    uint8_t pat[ARR_STEPS][NTRK];
+    uint32_t pcrc;
+#endif
 } side_rec_t;
 UI_SMALL static void side_fill(side_rec_t *r)                /* what the settings' side record holds now */
 {
@@ -902,6 +910,11 @@ UI_SMALL static void side_fill(side_rec_t *r)                /* what the setting
     r->fmagic = FAVS_MAGIC;
     memcpy(r->fav, fav, sizeof fav);
     r->fcrc = st_crc32(&r->fmagic, 4u + sizeof r->fav);
+#if FELUCCA_ARRANGER
+    r->pmagic = PATS_MAGIC;
+    memcpy(r->pat, arr_pat, sizeof arr_pat);
+    r->pcrc = st_crc32(&r->pmagic, 4u + sizeof r->pat);
+#endif
 }
 UI_SMALL static void side_take(side_rec_t *r)                /* a side record read back: what checks out (theme, favourites) */
 {
@@ -911,6 +924,13 @@ UI_SMALL static void side_take(side_rec_t *r)                /* a side record re
     }
     if (r->fmagic == FAVS_MAGIC && r->fcrc == st_crc32(&r->fmagic, 4u + sizeof r->fav))
         memcpy(fav, r->fav, sizeof fav);
+#if FELUCCA_ARRANGER
+    if (r->pmagic == PATS_MAGIC && r->pcrc == st_crc32(&r->pmagic, 4u + sizeof r->pat)) {
+        memcpy(arr_pat, r->pat, sizeof arr_pat);
+        arr_pat_sane();
+        pat_dirty = 0;
+    }
+#endif
 }
 /* the PRESETS list: the favourites, then every factory sound by kind, then the user presets */
 UI_SMALL static uint32_t preset_pos(uint32_t *total)

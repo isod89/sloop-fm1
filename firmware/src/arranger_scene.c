@@ -30,7 +30,7 @@ static uint32_t section_bars(uint32_t s)
  * level and reverb come from it). */
 static void arrangement_apply(uint32_t scene)
 {
-    uint32_t k;
+    uint32_t k, e;
     for (k = 0; k < NTRK; k++) {
         track_t *t = &trk[k];
         seq_release(t);
@@ -41,6 +41,14 @@ static void arrangement_apply(uint32_t scene)
         t->rskip_lanes = 0;
     }
     proj_apply(&proj_slot[scene], 0);
+    if (arrangement_clock.running) {                  /* (#142) per-track pattern blocks of this song entry */
+        e = arrangement_clock.index % ARR_STEPS;
+        for (k = 0; k < NTRK; k++) {
+            uint8_t b = arr_pat[e][k];
+            if (b < ARR_SCENES * NTRK && proj_ok(&proj_slot[(b / NTRK) & 3u]))
+                proj_apply_pattern(&trk[k], &proj_slot[(b / NTRK) & 3u], b % NTRK, k);
+        }
+    }
     sync_reload = 1;
     ui.force = 1;
 }
