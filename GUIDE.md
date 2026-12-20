@@ -667,6 +667,20 @@ Open it with **SAVE tapped on TRACKS** (or on DRUMS), or **SAVE + key 16**. It s
 
 The song's settings can only be edited while it is stopped (*STOP FIRST*). An empty section cannot play (*EMPTY SECTION: REC*).
 
+### Per-track pattern blocks (#142)
+
+Each song entry has a **scene** (its sounds, kit and globals) and, for each of the four tracks, a **pattern block**. The four sections' four track slots are a shared pool of **16 blocks × 64 steps = 1,024 track-steps**: a synth track can play any synth block, the drum track any drum block. This lets tracks follow different arrangements without copying patterns into every section.
+
+On the **SONG** screen, turn **SELECT** to switch between the order view and the **PAT** view:
+
+| Control | Does |
+| --- | --- |
+| KNOB 1–4 | the pattern block of track 1–4 at the current song entry |
+| **AUTO** | the scene's own block (the old behaviour) |
+| **SELECT** | back to the order view |
+
+Save loops into sections A–D as before to fill the blocks. For example, four 64-step melody blocks saved in A–D can be arranged as four song entries of 4 bars each, while the drum track reuses one 8-step block in every entry. The block's **LEN, DIV, SWG** and **GATE** travel with it; the entry's scene still supplies the sounds and kit.
+
 ---
 
 ## 15. The screens

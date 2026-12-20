@@ -113,6 +113,35 @@ int main(int argc, char **argv)
                arrangement.entry[1].scene == 1 && arrangement.entry[1].bars == 3u);
         printf("song live: B on the bar (%u), SONG REC -> A 2 bars, B 3 bars PASS\n", jumped);
     }
+    {   /* (#142) the 16 track slots of the four sections are a shared pattern pool: a song entry
+         * can pick a different block per track, keeping each block's LEN. */
+        proj_slot[0].t[0].p[P_SLEN] = 12;
+        proj_slot[1].t[0].p[P_SLEN] = 20;
+        pt_set_mf(&proj_slot[1].t[0], 5, 7, 1);
+        proj_slot[1].t[0].lock[0] = (plock_t){2, P_LEVEL, 50};
+        proj_slot[0].sum = proj_sum(&proj_slot[0]);
+        proj_slot[1].sum = proj_sum(&proj_slot[1]);
+        arr_pat_defaults();
+        arr_pat[0][0] = 4u;   /* section B, track 1: the melody at +5 */
+        arr_pat[0][1] = 1u;   /* section A, track 2: the chord */
+        arr_pat[0][2] = 6u;   /* section B, track 3: the lead at +5 */
+        arr_pat[0][3] = 3u;   /* section A, drums */
+        arrangement_clock.running = 1;
+        arrangement_clock.index = 0;
+        arrangement_apply(0);
+        assert(trk[0].step[0].note[0] == 41 && trk[0].p[P_SLEN] == 20);
+        assert(trk[0].micro[5] == 7 && ((trk[0].fill[5 / 4u] >> (2u * (5 % 4u))) & 3u) == 1u);
+        assert(trk[0].lock[0].step == 2 && trk[0].lock[0].param == P_LEVEL && trk[0].lock[0].val == 50);
+        assert(trk[1].step[0].note[0] == 60 && trk[1].step[0].note[1] == 63);
+        assert(trk[2].step[0].note[0] == 77);
+        assert(dstep_mask(&trk[TRK_DRUM].dstep[0]) != 0);
+        arr_pat[0][0] = 3u;   /* a drum block cannot play on a synth track */
+        arr_pat_sane();
+        assert(arr_pat[0][0] == ARR_PAT_AUTO && arr_pat[0][1] == 1u);
+        arrangement_clock.running = 0;
+        arr_pat_defaults();
+        printf("song patterns: per-track blocks, shared pool, LEN travels with the block PASS\n");
+    }
     printf("song audio: 3 synth parts + drums, section at %u, stop at %u, no held sequencer notes PASS\n",at_change,at_stop);
     return 0;
 }

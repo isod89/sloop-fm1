@@ -2101,6 +2101,16 @@ int main(int argc, char **argv)
         TDRUM->p[P_SLEN] = 16;
         go_home(); song.sel = 0; frame();
     }
+    {   /* (#142) the settings side record carries the per-track pattern blocks */
+        side_rec_t sr;
+        arr_pat_defaults();
+        arr_pat[0][0] = 4u;
+        side_fill(&sr);
+        arr_pat[0][0] = ARR_PAT_AUTO;
+        side_take(&sr);
+        check(arr_pat[0][0] == 4u, "side record: per-track pattern blocks round trip");
+        arr_pat_defaults();
+    }
     {   /* fuzz: 20000 frames of random buttons (held or tapped), knobs and keys, with the audio running
          * between frames; every draw stays on the screen (lcd_blit / lcd_fill assert it) */
         uint32_t f, seed = 777, held = 0;

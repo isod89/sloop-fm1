@@ -553,6 +553,59 @@ static void proj_apply(const project_t *p, int all)
     }
 }
 
+/* (#142): apply one pattern block (a track slot of a section) to a live track, keeping
+ * the track's sound and mix. The 16 blocks of the four sections are the shared 1024-track-step pool;
+ * a synth track may use any synth block, the drum track any drum block. The block's own LEN / DIV /
+ * SWG / GATE travel with it, so a pattern keeps its length and feel wherever it is arranged. */
+UI_SMALL static void proj_apply_pattern(track_t *t, const project_t *p, uint32_t sk, uint32_t dk)
+{
+    const proj_trk_t *s = &p->t[sk & 3u];
+    uint32_t i, e = dk < NPART ? t->eng_req % NENGINES : 0u;
+    if ((dk == TRK_DRUM) != (sk == TRK_DRUM))
+        return;                                         /* wrong kind of block: keep the scene's own */
+    memcpy(t->step, s->step, sizeof t->step);
+    memset(t->fill, 0, sizeof t->fill);
+    for (i = 0; i < NSTEP; i++) {                       /* the nudges and conditions (3 means normal: 0) */
+        uint32_t c = pt_fill(s, i);
+        t->micro[i] = (int8_t)clamp(pt_micro(s, i), MICRO_MIN, MICRO_MAX);
+        if (c != 3u)
+            t->fill[i / 4u] |= (uint8_t)(c << (2u * (i % 4u)));
+    }
+    for (i = 0; i < NLOCK; i++) {
+        const plock_t *l = &s->lock[i];
+        uint32_t id = l->param;
+        if (l->step < NSTEP && id < P_COUNT && p_lockable(id)) {
+            const param_desc_t *d = dk == TRK_DRUM && id == P_E0 ? &DRUM_KIT_DESC :
+                                    id >= P_E0 && id <= P_E7 ? &ENGINES[e]->edit[id - P_E0] : &TP[id];
+            t->lock[i].step = l->step;
+            t->lock[i].param = (uint8_t)id;
+            t->lock[i].val = (int16_t)clamp(l->val, d->min, d->max);
+        } else {
+            t->lock[i].step = LOCK_FREE;
+            t->lock[i].param = 0;
+            t->lock[i].val = 0;
+        }
+    }
+    if (dk != TRK_DRUM)
+        for (i = 0; i < NSTEP; i++) {
+            step_t *st = &t->step[i];
+            uint32_t j;
+            if (st->n > 4u)
+                st->n = 4;
+            if (st->time > ST_REST)
+                st->time = ST_REST;
+            st->vel &= 127u;
+            for (j = 0; j < 4u; j++)
+                st->note[j] &= 127u;
+        }
+    {   /* the pattern's own settings: LEN, DIV, SWG and GATE */
+        static const uint8_t PAT_P[4] = {P_SLEN, P_SDIV, P_SSWING, P_SGATE};
+        for (i = 0; i < 4u; i++)
+            t->p[PAT_P[i]] = (int16_t)clamp(pt_get(s, PAT_P[i]), TP[PAT_P[i]].min, TP[PAT_P[i]].max);
+    }
+    t->lk_n = 0;                                        /* locks in force: the next step sets them */
+}
+
 #ifndef PROJ_HOST
 #if FELUCCA_ARRANGER
 #include "arranger_scene.c"
@@ -764,7 +817,8 @@ typedef struct {
     uint32_t lights;                               /* SLOOP 2.3: the backlight (panel.c lights_word); appended,
                                                     * so 2.2 still reads its part (st_load cuts at its size) */
 } persist_t;
-_Static_assert(sizeof(side_rec_t) == 80u && sizeof(side_rec_t) <= ST_SIDE_MAX, "the side record: theme, favourites");
+_Static_assert(sizeof(side_rec_t) == 80u + (FELUCCA_ARRANGER ? 72u : 0u) && sizeof(side_rec_t) <= ST_SIDE_MAX,
+               "the side record: theme, favourites, per-track pattern blocks");
 static side_rec_t side_out;
 #define PERSIST_SIZE_V22 __builtin_offsetof(persist_t, lights)   /* the settings as 2.2 wrote them (no lights) */
 _Static_assert(sizeof(persist_t) == PERSIST_SIZE_V22 + 4u, "lights: the last word, no padding before it");
@@ -786,6 +840,7 @@ UI_SMALL static void persist_boot(void)                    /* before settings_in
 {
 #if FELUCCA_ARRANGER
     arr_defaults(&arrangement);
+    arr_pat_defaults();
 #endif
 #if FELUCCA_FLASH
     persist_t p;
@@ -961,6 +1016,9 @@ UI_SMALL static int settings_write(const persist_t *p)
     st_side = 0;
     if (rc)
         return -1;
+#if FELUCCA_ARRANGER
+    pat_dirty = 0;
+#endif
     dsu_dirty = 0;
     fav_dirty = 0;
     memcpy(midi_saved, mp, sizeof midi_saved);
@@ -1006,13 +1064,21 @@ UI_SMALL static void settings_save(void)
 {
 #if FELUCCA_FLASH
     persist_t p;
-    if (!flash_ok)
+    if (!flash_ok) {
+#if FELUCCA_ARRANGER
+        pat_dirty = 0;                              /* no flash: nothing to retry */
+#endif
         return;
+    }
     persist_fill(&p);
     {
         uint8_t mp[MIDI_PART];
         midi_part_fill(mp);
-        if (!memcmp(&p, &persist_saved, sizeof p) && !memcmp(mp, midi_saved, sizeof mp) && !fav_dirty)
+        if (!memcmp(&p, &persist_saved, sizeof p) && !memcmp(mp, midi_saved, sizeof mp) && !fav_dirty
+#if FELUCCA_ARRANGER
+            && !pat_dirty
+#endif
+            )
             return;                                /* unchanged: no erase cycle */
     }
     if (settings_write(&p) == 0)
@@ -1110,7 +1176,11 @@ UI_SMALL static void arrangement_save(void)
     settings_save();
 #if FELUCCA_FLASH
     if (flash_ok) {
-        ui_message(memcmp(&persist_saved.arrangement, &arrangement, sizeof arrangement) ? "SAVE ERROR" : "SONG SAVED");
+        int changed = memcmp(&persist_saved.arrangement, &arrangement, sizeof arrangement);
+#if FELUCCA_ARRANGER
+        changed |= pat_dirty != 0;
+#endif
+        ui_message(changed ? "SAVE ERROR" : "SONG SAVED");
         return;
     }
 #endif
@@ -1147,7 +1217,7 @@ UI_SMALL static void sections_write(void)                        /* the dirty se
 #endif
         sec_dirty = 0;
     (void)i;
-    if (song_dirty || fav_dirty) {                      /* (2.7: the favourites too) */
+    if (song_dirty || fav_dirty || pat_dirty) {         /* (2.7: the favourites too; pattern blocks (#142)) */
         song_dirty = 0;
         settings_save();
     }
@@ -1208,7 +1278,8 @@ UI_SMALL static void sections_flush(void)                        /* main loop */
         settings_later = 0;
         song_dirty = 1;                                 /* (settings_save when quiet, with the song) */
     }
-    if ((!sec_dirty && !song_dirty) || song.playing || transport_req || !audio_quiet() || fm1_ms - ui_input_ms < 1500u ||
+    if ((!sec_dirty && !song_dirty && !pat_dirty) || song.playing || transport_req || !audio_quiet() ||
+        fm1_ms - ui_input_ms < 1500u ||
         fm1_ms - tried < 5000u)
         return;
     tried = fm1_ms;                                     /* (a failed write: again in 5 s, not every frame) */

@@ -67,6 +67,13 @@ int main(int argc,char **argv)
     enc[EN_K4]=99;song_screen_input(0,0);assert(arrangement.count==16);
     enc[EN_K1]=99;song_screen_input(0,0);assert(song_cursor==15);
     enc[EN_K4]=-99;song_screen_input(0,0);assert(arrangement.count==1 && song_cursor==0);
+    ready=15;ui.msg_t=0;ui.force=1;
+    enc[EN_SELECT]=1;song_screen_input(0,0);assert(song_view==1);          /* (#142) pattern view */
+    enc[EN_K1]=1;song_screen_input(0,0);assert(arr_pat[0][0]==0);          /* AUTO -> A1 */
+    enc[EN_K4]=1;song_screen_input(0,0);assert(arr_pat[0][3]==3);          /* AUTO -> A4 */
+    enc[EN_K1]=-1;song_screen_input(0,0);assert(arr_pat[0][0]==ARR_PAT_AUTO);
+    song_screen_draw();                                                    /* bounds */
+    enc[EN_SELECT]=1;song_screen_input(0,0);assert(song_view==0);
     arr_defaults(&arrangement);ready=15;ui.msg_t=0;ui.force=1;
     arrangement.entry[0]=(arr_entry_t){0,4};
     arrangement.entry[1]=(arr_entry_t){1,8};
