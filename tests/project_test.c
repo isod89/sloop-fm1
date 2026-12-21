@@ -478,6 +478,14 @@ int main(void)
     q2 = q;
     bad += check("2.6 SAVE > PROJECT > ERASE: an object of no bytes is no project (an empty slot, older SLOOP too)",
                  !proj_import(&q2, &q, 0));
+    trk[0].user = 1, trk[0].preset = 0, trk[1].user = 30, trk[1].preset = 0, trk[2].user = 0, trk[2].preset = 3;
+    proj_capture(&q2);
+    trk[0].user = trk[1].user = 0, trk[2].preset = 0;
+    proj_apply(&q2, 1);
+    bad += check("keep-user-sound-names: a track's user preset slot is kept (U01, U30), a factory preset as before",
+                 trk[0].user == 1 && trk[0].preset == 0 && trk[1].user == 30 && trk[1].preset == 0 && trk[2].user == 0 &&
+                 trk[2].preset == 3 % (ENGINES[trk[2].eng_req]->npresets ? ENGINES[trk[2].eng_req]->npresets : 1) &&
+                 q2.t[0].preset == 0x80 && q2.t[1].preset == 0x80 + 29);
     printf("%s\n", bad ? "PROJECT FORMAT TEST FAILED" : "project format test passed");
     return bad != 0;
 }

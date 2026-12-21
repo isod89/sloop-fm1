@@ -457,6 +457,12 @@ static void drum_tw_get(const project_t *p)
     }
 }
 
+#define PROJ_USER 0x80u                         /* (keep-user-sound-names) a track's preset byte | this = user slot */
+#ifdef PROJ_HOST
+#define PROJ_UP_USED(u) 1
+#else
+#define PROJ_UP_USED(u) up_used(u)
+#endif
 UI_SMALL static void proj_capture(project_t *p)        /* what is playing now, as a project */
 {
     uint32_t i;
@@ -473,7 +479,9 @@ UI_SMALL static void proj_capture(project_t *p)        /* what is playing now, a
         for (k = 0; k < P_COUNT; k++)
             pt_set(&p->t[i], k, trk[i].p[k]);
         p->t[i].engine = trk[i].eng_req;
-        p->t[i].preset = trk[i].preset;
+        p->t[i].preset = trk[i].user && trk[i].user <= UP_SLOTS && i < NPART ?
+                             (uint8_t)(PROJ_USER | (trk[i].user - 1u)) : trk[i].preset;   /* (keep-user-sound-names:
+                             * a user preset's slot, so its name comes back; an older SLOOP reads it as a preset) */
         memcpy(p->t[i].step, trk[i].step, sizeof trk[i].step);
         for (k = 0; k < NSTEP; k++)
             pt_set_mf(&p->t[i], k, trk[i].micro[k], (uint32_t)trk[i].fill[k / 4u] >> (2u * (k % 4u)));
@@ -514,6 +522,12 @@ static void proj_apply(const project_t *p, int all)
             t->p[P_AHOLD] = 0;                          /* (2.7) saved before 2.7: HOLD with the arp OFF did nothing then; it
                                                          * is KBD HOLD now, so it starts OFF (no note held by surprise) */
         t->preset = (uint8_t)(ENGINES[e]->npresets ? (s->preset == 0xFFu ? 0u : s->preset) % ENGINES[e]->npresets : 0u);
+        if (s->preset != 0xFFu && (s->preset & PROJ_USER) && k < NPART) {   /* (keep-user-sound-names) the values above */
+            uint32_t u = s->preset & (uint32_t)~PROJ_USER;                  /* are the user preset's as they were saved: */
+            t->preset = 0;                                                  /* only its slot, so the screen names it */
+            if (u < UP_SLOTS && PROJ_UP_USED(u))
+                t->user = (uint8_t)(u + 1u);
+        }
         memcpy(t->step, s->step, sizeof t->step);
         memset(t->fill, 0, sizeof t->fill);
         for (i = 0; i < NSTEP; i++) {                   /* the nudges and conditions (3 means normal: 0) */
