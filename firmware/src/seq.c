@@ -1349,8 +1349,10 @@ static void ft_start(track_t *t)
     rec_wait = 0;
 }
 
+static void ft_note_off(uint32_t note);
 static void ft_note_on(uint32_t note, uint32_t vel)
 {
+    ft_note_off(note);                                /* (still down on another key: it ends here, played again) */
     if (ft_n < FT_MAX && ft_t < FT_BLOCKS) {
         ft_ev[ft_n].t = (uint16_t)ft_t;
         ft_ev[ft_n].d = FT_OPEN;
@@ -2124,6 +2126,42 @@ static uint32_t chord_mods(void)
             m |= chord_mod_of_key(k);
     return m;
 }
+/* (#268, #300) two keys down can hold the same note (two chords with notes in common): it goes on, sounding and
+ * recorded, until the last of them is up. The other key down that holds note n on track t, + 1 (0: none) */
+static uint32_t key_other(const track_t *t, uint32_t k, uint32_t n)
+{
+    uint32_t j, i;
+    for (j = 0; j < 27u; j++)
+        if (j != k && kb_kind[j] == KS_NOTE && kb_trk[j] == trk_index(t))
+            for (i = 0; i < kb_n[j]; i++)
+                if (kb_nt[j][i] == n)
+                    return j + 1u;
+    return 0;
+}
+/* key k lets go of note n: 1 when another key holds it too (nothing ends). What k's note-on counted is taken back, and
+ * the arp's note is the other key's from now on (its pitch follows the scale from there) */
+static int key_note_shared(track_t *t, uint32_t k, uint32_t n)
+{
+    uint32_t j = key_other(t, k, n), i, ti = trk_index(t) % NTRK;
+    if (!j)
+        return 0;
+    if (t->arp_phys)
+        t->arp_phys--;
+    for (i = 0; i < t->nheld; i++)
+        if (t->held[i] == n && (held_key[ti][i] & 31u) == k + 1u) {
+            held_key[ti][i] = (uint8_t)(j | (uint32_t)(kb_oct[j - 1u] + 3) << 5);
+            held_dt[ti][i] = (int8_t)((int32_t)n - kb_root[j - 1u]);
+        }
+    if (kh_on(t) && kh_has(t, n)) {
+        if (kh_phys[ti])
+            kh_phys[ti]--;
+    } else if (t->p[P_VOICE] != V_POLY && !sus_on[ti]) {   /* one note at a time: the take follows the chord let go, */
+        if (ft_on && t == &trk[ft_trk % NTRK])              /* not a note of it that no longer sounds */
+            ft_note_off(n);
+        rec_release(t, n);
+    }
+    return 1;
+}
 /* a modifier went down or up: every chord held on part sel changes under the finger (the notes it loses end,
  * the ones it gains start; the ones it keeps ring on) */
 static void chord_revoice(uint32_t sel)
@@ -2141,6 +2179,8 @@ static void chord_revoice(uint32_t sel)
                 ;
             if (j == nn) {
                 uint32_t n = kb_nt[k][i], ti = sel % NTRK;
+                if (key_note_shared(t, k, n))       /* (another chord held has it) */
+                    continue;
                 if (kh_on(t) && kh_has(t, n)) {     /* (2.7) KBD HOLD: a note the chord loses ends, held or not */
                     kh_set[ti][(n >> 5) & 3u] &= ~(1u << (n & 31u));
                     kh_mo[ti][(n >> 5) & 3u] &= ~(1u << (n & 31u));
@@ -2160,6 +2200,8 @@ static void chord_revoice(uint32_t sel)
                 in_key = (uint8_t)(k + 1u);         /* (a chord's new note: of this key, #191) */
                 input_on(t, nw[j], 100);
                 in_key = 0;
+                if (key_other(t, k, nw[j]))
+                    midi_out_note(mc, (uint32_t)nw[j], 0);   /* (as key_down) */
                 midi_out_note(mc, (uint32_t)nw[j], 100u);
             }
         }
@@ -2308,6 +2350,8 @@ static void key_down(uint32_t k)
             in_chord_i = i;
             input_on(t, kb_nt[k][i], 100);
             in_chord = 0;
+            if (key_other(t, k, kb_nt[k][i]))
+                midi_out_note(mc, (uint32_t)kb_nt[k][i], 0);   /* (another key's note, played again: one note-off each) */
             midi_out_note(mc, (uint32_t)kb_nt[k][i], 100u);
         }
         in_key = 0;
@@ -2353,6 +2397,8 @@ static void key_up(uint32_t k)
         mc = trk_midi_ch(kb_trk[k] % NTRK);
         for (i = 0; i < kb_n[k]; i++) {
             uint32_t n = kb_nt[k][i];
+            if (key_note_shared(t, k, n))           /* (another key down holds it) */
+                continue;
             input_off(t, n);
             if (kh_on(t) && kh_has(t, n)) {         /* (2.7) KBD HOLD: its MIDI note-off waits with it */
                 kh_mo[kb_trk[k] % NTRK][(n >> 5) & 3u] |= 1u << (n & 31u);
