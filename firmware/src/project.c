@@ -766,10 +766,10 @@ typedef struct {
 } persist_t;
 _Static_assert(sizeof(side_rec_t) == 80u && sizeof(side_rec_t) <= ST_SIDE_MAX, "the side record: theme, favourites");
 #if FELUCCA_BT_AUDIO
-typedef struct { side_rec_t user; struct sloop_pairing bt; } settings_side_t;
+typedef struct { side_rec_t user; struct sloop_pairing bt; uint8_t tail[ST_SIDE_MAX - sizeof(side_rec_t) - sizeof(struct sloop_pairing)]; } settings_side_t;
 _Static_assert(sizeof(settings_side_t) <= ST_SIDE_MAX, "pairing must fit beside the old side record");
 #else
-typedef struct { side_rec_t user; } settings_side_t;
+typedef struct { side_rec_t user; uint8_t tail[ST_SIDE_MAX - sizeof(side_rec_t)]; } settings_side_t;
 #endif
 static settings_side_t side_out;
 #define PERSIST_SIZE_V22 __builtin_offsetof(persist_t, lights)   /* the settings as 2.2 wrote them (no lights) */
@@ -964,6 +964,9 @@ UI_SMALL static int settings_write(const persist_t *p)
     midi_part_fill(mp);
     /* the third part only when it is not the default: without, the object is exactly 2.5's (2.5 reads it whole, SYN
      * kits included; with it, it takes the object for one without them). 2.7: the theme in the side record */
+    /* Preserve opaque side data owned by another compatible profile. */
+    if (st_side_load(OBJ_SETTINGS, &side_out, sizeof side_out))
+        memset(&side_out, 0xFF, sizeof side_out);
     side_fill(&side_out.user);
 #if FELUCCA_BT_AUDIO
     sloop_bt_store(&side_out.bt);

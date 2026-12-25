@@ -244,7 +244,9 @@ Save up to four sections **A–D** (SAVE + keys 5–8), play them live on the ne
 
 ### Your own samples
 
-- **Four slots** (USR1–USR4) of about 7.4 s each, played by a synth track or as a drum kit (USR3+4: one kit of about 15 s); up to 16 WAV files per slot, each on its own key.
+See [RF storage safety and legacy USR4 recovery](docs/RF-STORAGE.md) before updating from SLOOP 2.4–2.8.5.
+
+- **Four slots** (USR1–USR3: 80 KiB; USR4: 72 KiB after reserving factory radio storage), played by a synth track or as a drum kit (USR3+4: one kit of about 15 s); up to 16 WAV files per slot, each on its own key.
 - **CHOP** in the web editor: open or drop a recording (WAV, MP3, AIFF…) of **any length**, tap along while it plays (each tap snaps to its hit), or find the hits, a tempo grid, equal parts; keep the chops you want, shorten them or **Fit to slot**; send them to a slot, one per key, or download them as WAV files.
 
 ### MIDI

@@ -84,8 +84,10 @@ $CC -O2 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/userkit_test" test
 run "user drum kits (KIT USR1..USR3): a user slot's sounds on the drum lanes" "$OUT/userkit_test"
 $CC -O2 -w -DFELUCCA_BT_AUDIO=1 -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/userkit_bt_test" tests/userkit_test.c -lm
 run "Bluetooth flash map: protected RF and all four user slots" "$OUT/userkit_bt_test"
-$CC -O2 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/editor_rf_test" tests/editor_rf_test.c -lm
-run "RF-safe editor: reject old/oversize USR4 upload before erase" "$OUT/editor_rf_test"
+for b in 0 1; do
+    $CC -O2 -w -DFELUCCA_BT_AUDIO=$b -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/editor_rf_test_$b" tests/editor_rf_test.c -lm
+    run "RF-safe editor (Bluetooth=$b): legacy export and every interrupted page" "$OUT/editor_rf_test_$b"
+done
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/dsyn_test" tests/dsyn_test.c -lm
 run "SYN1..SYN4 drum kits and the editor's DRUM SYNTH commands (v10)" "$OUT/dsyn_test"
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/font_test" tests/font_test.c

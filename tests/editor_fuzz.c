@@ -209,7 +209,7 @@ static void smp_upload(uint32_t k)
     uint8_t a[700], hdr[512];
     smp_user_hdr_t *h = (smp_user_hdr_t *)hdr;
     uint32_t n, data_len = 256u * (1 + rn(40)), off, i;
-    if (rn(8)) { a[0] = (uint8_t)k; cmdv(ED_SMP_BEGIN, a, 1); }
+    if (rn(8)) { a[0] = (uint8_t)k; a[1] = data_len & 127u; a[2] = (data_len >> 7) & 127u; a[3] = (data_len >> 14) & 127u; cmdv(ED_SMP_BEGIN, a, rn(8) ? 4 : 1); }
     for (off = 0; off < data_len; off += 256) {
         uint8_t d[256];
         uint32_t o = SMP_USER_DATA + off;
@@ -458,9 +458,9 @@ static void slot_random(uint32_t k)
 {
     uint8_t *img = nor + SMP_USER_OFF(k);
     smp_user_hdr_t *h = (smp_user_hdr_t *)img;
-    uint32_t i, data_len = rn(4) ? rn(SMP_USER_SIZE - SMP_USER_DATA + 1) : rn(4096);
+    uint32_t i, data_len = rn(4) ? rn(SMP_SLOT_SIZE(k) - SMP_USER_DATA + 1) : rn(4096);
     if (rn(3) == 0) return;
-    memset(img, 0xFF, SMP_USER_SIZE);
+    memset(img, 0xFF, SMP_SLOT_SIZE(k));
     for (i = 0; i < data_len; i += 64) img[SMP_USER_DATA + i] = (uint8_t)rn(256);
     rbytes(img, sizeof *h, 1);
     h->magic = SMP_USER_MAGIC; h->version = 1; h->nz = (uint8_t)(1 + rn(16)); h->data_len = data_len;

@@ -1433,6 +1433,7 @@ const parse = {
     if (r.i < a.length) {
       for (const slot of o.slots) slot.capacityKiB = r.b();
     }
+    o.legacy = r.i < a.length && r.b() === 1;
     if (!o.slotKiB || o.slots.some((slot) => slot.capacityKiB < o.slotKiB || slot.capacityKiB > SMP.SLOT_SIZE / 1024))
       throw new Error("invalid sample slot capacity");
     return o;
@@ -2479,6 +2480,49 @@ const bkFwAtLeast = (v, want) => {
   for (let i = 0; i < 3; i++) if (a[i] !== want[i]) return a[i] > want[i];
   return true;
 };
+/* A legacy object can be recovered losslessly into another sample slot.
+   Validate all header/data fields before erasing any destination. */
+function checkedSampleBackup(d, cap, k) {
+  if (!cap || d.length > cap) throw new BackupError("bkCapacity", `USR${k + 1}: ${d.length} B / ${cap} B`);
+  if (!d.length) return;
+  const bad = () => { throw new BackupError("bkBad", `USR${k + 1}: sample header/data`); };
+  if (d.length <= SMP.DATA_OFF) bad();
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength), len = d.length - SMP.DATA_OFF, nz = d[6];
+  if (v.getUint32(0, true) !== 0x504D5346 || v.getUint16(4, true) !== 1 || !nz || nz > 16 ||
+      v.getUint32(16, true) !== len || crc32(d.subarray(SMP.DATA_OFF)) !== v.getUint32(20, true)) bad();
+  for (let i = 0; i < nz; i++) {
+    const at = 32 + i * 28, off = v.getUint32(at, true), n = v.getUint32(at + 4, true),
+      ls = v.getUint32(at + 8, true), le = v.getUint32(at + 12, true), rate = v.getUint32(at + 16, true);
+    if (off > len || n > SMP.SLOT_SIZE * 2 || off + Math.ceil(n / 2) > len ||
+        d[at + 24] > 88 || !rate || rate > 4 * 65536 || ls > le || le >= n || d[at + 25] > d[at + 26]) bad();
+  }
+}
+async function writeSampleBackup(rq, k, d, progress = () => {}) {
+  if (!d.length) {
+    const e = parse[CMD.SMP_ERASE](await rq(req.smpErase(k), { timeout: 2500, retries: 0 }));
+    if (e.rc) throw new BackupError("bkWrite", `erase USR${k + 1} rc ${e.rc}`);
+    return;
+  }
+  const data = d.subarray(SMP.DATA_OFF);
+  let r = parse[CMD.SMP_BEGIN](await rq(req.smpBegin(k, data.length), { timeout: 1000, retries: 0 }));
+  if (r.rc) throw new BackupError("bkWrite", `USR${k + 1} begin rc ${r.rc}`);
+  for (let off = 0; off < data.length; off += 256) {
+    const w = parse[CMD.SMP_WRITE](await rq(req.smpWrite(k, SMP.DATA_OFF + off, data.subarray(off, off + 256)), { timeout: 1000, retries: 1 }));
+    if (w.rc) throw new BackupError("bkWrite", `USR${k + 1} write rc ${w.rc}`);
+    progress(Math.min(256, data.length - off));
+  }
+  r = parse[CMD.SMP_END](await rq(req.smpEnd(k, d.subarray(0, SMP.HDR_LEN)), { timeout: 2000, retries: 0 }));
+  if (r.rc) throw new BackupError("bkWrite", `USR${k + 1} end rc ${r.rc}`);
+}
+async function copyUSR4Backup(rq, file, k, progress = () => {}) {
+  if (!Number.isInteger(k) || k < 0 || k > 2) throw new BackupError("bkLegacy", "USR1–3");
+  const d = backupObjects(file).get(35);
+  if (!d?.length) throw new BackupError("bkBad", "USR4 is empty");
+  const si = parse[CMD.SMP_INFO](await rq(req.smpInfo()));
+  checkedSampleBackup(d, sampleSlotBytes(si, k), k);
+  let done = 0;
+  await writeSampleBackup(rq, k, d, (n) => { done += n; progress(done, d.length - SMP.DATA_OFF); });
+}
 async function backupRestore(rq, file, progress = () => {}) {
   const m = backupObjects(file);
   /* (2.6) projects newer than the device reads (a 2.6 backup into 2.5): stop before anything is written (it stopped at
@@ -2489,12 +2533,16 @@ async function backupRestore(rq, file, progress = () => {}) {
   const samples = BK.SAMPLES.filter((id) => m.has(id));
   if (samples.length) {
     const si = parse[CMD.SMP_INFO](await rq(req.smpInfo(), { timeout: 1000, retries: 2 }));
+    if (si.legacy && m.has(35)) {
+      const L = parse[CMD.BK_LIST](await rq(req.bkList(), { timeout: 5000, retries: 0 }));
+      const old = L.items.find((i) => i.id === 35), d = m.get(35);
+      if (L.rc || !old || old.len !== d.length || old.crc !== crc32(d))
+        throw new BackupError("bkLegacy", "USR4");
+      /* The exact read-only object is already present. Restore the rest. */
+      m.delete(35);
+    }
     for (const id of samples) {
-      const d = m.get(id), k = id - 32, cap = sampleSlotBytes(si, k);
-      if (!cap || d.length > cap)
-        throw new BackupError("bkCapacity", `USR${k + 1}: ${d.length} B / ${cap} B`);
-      if (d.length && (d.length <= SMP.DATA_OFF || new DataView(d.buffer, d.byteOffset, d.byteLength).getUint32(16, true) !== d.length - SMP.DATA_OFF))
-        throw new BackupError("bkBad", `USR${k + 1}: header length`);
+      if (m.has(id)) checkedSampleBackup(m.get(id), sampleSlotBytes(si, id - 32), id - 32);
     }
   }
   /* (2.6) a backup of a 2.6 FM-1 without object 10 had the MIDI settings at their defaults (nothing learned, channels
@@ -2526,23 +2574,7 @@ async function backupRestore(rq, file, progress = () => {}) {
   }
   for (const id of BK.SAMPLES) {
     if (!m.has(id)) continue;
-    const d = m.get(id), k = id - 32;
-    if (!d.length) {
-      const e = parse[CMD.SMP_ERASE](await rq(req.smpErase(k), { timeout: 2500, retries: 0 }));
-      if (e.rc) throw new BackupError("bkWrite", `erase USR${k + 1} rc ${e.rc}`);
-      continue;
-    }
-    const data = d.subarray(SMP.DATA_OFF);
-    let r = parse[CMD.SMP_BEGIN](await rq(req.smpBegin(k, data.length), { timeout: 1000, retries: 0 }));
-    if (r.rc) throw new BackupError("bkWrite", `USR${k + 1} begin rc ${r.rc}`);
-    for (let off = 0; off < data.length; off += 256) {
-      const w = parse[CMD.SMP_WRITE](await rq(req.smpWrite(k, SMP.DATA_OFF + off, data.subarray(off, off + 256)), { timeout: 1000, retries: 1 }));
-      if (w.rc) throw new BackupError("bkWrite", `USR${k + 1} write rc ${w.rc}`);
-      done += Math.min(256, data.length - off);
-      progress(done, total);
-    }
-    r = parse[CMD.SMP_END](await rq(req.smpEnd(k, d.subarray(0, SMP.HDR_LEN)), { timeout: 2000, retries: 0 }));
-    if (r.rc) throw new BackupError("bkWrite", `USR${k + 1} end rc ${r.rc}`);
+    await writeSampleBackup(rq, id - 32, m.get(id), (n) => { done += n; progress(done, total); });
   }
   return true;
 }
@@ -3524,6 +3556,7 @@ function makeMockDevice(opt = {}) {
       case CMD.SMP_BEGIN: case CMD.SMP_ERASE: {
         if (a.length < 1 || a[0] >= st.smp.length) return null;
         const u = st.smp[a[0]];
+        if (u.legacy) { b(a[0]); b(7); break; }
         /* Legacy ignores the extra BEGIN bytes. RF-safe firmware rejects an
            unsafe USR4 upload before erasing the existing header sector. */
         if (cmd === CMD.SMP_BEGIN && opt.sampleSlots && a[0] === 3) {
@@ -3580,7 +3613,7 @@ function makeMockDevice(opt = {}) {
           ...(v10 && st.ml && !mlDefault(st.ml) ? [[10, st.ml.slice()]] : []),   /* MIDI LEARN (2.6): only when not the
                                                                                     * default (editor.c, project.c midi_part_default) */
           ...(v11 && st.theme ? [[11, st.theme.slice()]] : []),   /* your theme (2.7): only when there is one */
-          ...st.smp.map((_, k) => [32 + k, st.smp[k].zones ? st.smp[k].flash.slice(0, SMP.DATA_OFF + st.smp[k].len) : new Uint8Array(0)])]);
+          ...st.smp.map((_, k) => [32 + k, st.smp[k].legacy || (st.smp[k].zones ? st.smp[k].flash.slice(0, SMP.DATA_OFF + st.smp[k].len) : new Uint8Array(0))])]);
         st.bkPut = null;
         b(0); b(st.bkSnap.size);
         for (const [id, d] of st.bkSnap) { b(id); out.push(...u35enc(d.length), ...u35enc(crc32(d))); }
@@ -3715,7 +3748,10 @@ function makeMockDevice(opt = {}) {
       case CMD.SMP_INFO:
         b(st.smp.length); b(Math.min(...st.smp.map((u) => u.flash.length / 1024)));
         st.smp.forEach((u) => { b(u.zones); s(u.zones ? u.name : ""); b(u.zones ? Math.ceil(u.len / 1024) : 0); });
-        if (opt.sampleSlots) st.smp.forEach((u) => b(u.flash.length / 1024));
+        if (opt.sampleSlots) {
+          st.smp.forEach((u) => b(u.flash.length / 1024));
+          b(st.smp[3]?.legacy ? 1 : 0);
+        }
         break;
       case CMD.LIVE: {                              /* v12: firmware editor_live.c */
         if (a.length < 1 || !v5 || mockProto < 12) return null;
@@ -4812,6 +4848,9 @@ const TEXT = {
     bkBad: "SLOOP のバックアップファイルではないか、壊れています: ", bkStop: "FM-1 の再生を止めてから、もう一度復元してください。",
     bkStale: "本体の内容が途中で変わりました。もう一度バックアップしてください: ", bkRead: "読み取りエラー: ", bkWrite: "書き込みエラー: ", bkRc4: "フラッシュがありません",
     bkCapacity: "サンプルが本体のスロットに収まりません（何も変更していません）: ",
+    bkLegacy: "以前のUSR4は読み取り専用です。バックアップを保存し、USR1〜3へコピーできます。 ",
+    smpLegacy: "以前のUSR4は読み取り専用です。プロジェクトでバックアップを保存してから、USR1〜3にコピーできます。",
+    smpRecover: "バックアップのUSR4をコピー",
     bkNewer: "新しい SLOOP のバックアップです。先に FM-1 をアップデートしてから復元してください（何も変更していません）: ",
     system: "システム", firmware: "ファームウェア", sync: "同期", tracksN: "トラック", stepsN: "ステップ数", enginesL: "エンジン",
     smpSlots: "サンプルスロット", userBank: "ユーザープリセット", none: "なし",
@@ -5150,6 +5189,9 @@ const TEXT = {
     bkBad: "Not a SLOOP backup, or damaged: ", bkStop: "Stop the FM-1 (PLAY), then restore again.",
     bkStale: "The FM-1 changed during the backup; back up again: ", bkRead: "Read error: ", bkWrite: "Write error: ", bkRc4: "No flash",
     bkCapacity: "A sample does not fit this device. Nothing was changed: ",
+    bkLegacy: "Legacy USR4 is read-only. Save a backup and copy it to USR1–3. ",
+    smpLegacy: "Legacy USR4 is read-only. Save a backup in Projects, then copy it to USR1–3.",
+    smpRecover: "Copy USR4 from backup",
     bkNewer: "This backup comes from a newer SLOOP: update the FM-1 first, then restore. Nothing was changed: ",
     system: "System", firmware: "Firmware", sync: "Sync", tracksN: "Tracks", stepsN: "Steps", enginesL: "Engines",
     smpSlots: "Sample slots", userBank: "User presets", none: "none",
@@ -7845,6 +7887,23 @@ function renderSamples() {
       return b;
     }));
     u.erase = el("button", { class: "warn", ic: "symbol_trash", onclick: () => smpErase(P.slot) });
+    u.recoverFile = el("input", { type: "file", accept: ".json,application/json", hidden: true });
+    u.recover = el("button", { onclick: () => u.recoverFile.click() }, t("smpRecover"));
+    u.recoverFile.addEventListener("change", async () => {
+      const f = u.recoverFile.files[0], k = P.slot; u.recoverFile.value = "";
+      if (!f || !dev || k >= 3 || !confirm(t("confirmUpload").replace("{n}", k + 1))) return;
+      busy++; smpBusy = true; renderSamples();
+      try {
+        const arc = JSON.parse(await f.text());
+        u.prog.hidden = false; u.prog.value = 0;
+        await copyUSR4Backup(rq, arc, k, (n, total) => { u.prog.value = n / total; });
+        sayK("smpDone", String(k + 1));
+      } catch (e) { bkReport(e); }
+      finally {
+        try { if (dev) await smpInfo(); } catch (e) {}
+        u.prog.hidden = true; smpBusy = false; busy--; renderSamples(); renderKits();
+      }
+    });
     u.slotNote = el("p", { class: "destnote" });
     /* 2: files or CHOP */
     u.modes = el("div", { class: "seg modes", role: "tablist" }, ...[["files", "smpModeFiles"], ["chop", "smpModeChop"]].map(([m, k]) =>
@@ -7895,7 +7954,7 @@ function renderSamples() {
     box.replaceChildren(el("div", { class: "card" },
       el("h2", { ic: "symbol_waves" }, t("samples")),
       el("p", { class: "dim", text: t("smpIntro") }),
-      step(1, t("smpStep1"), u.slots, el("div", { class: "bar" }, u.erase), u.slotNote),
+      step(1, t("smpStep1"), u.slots, el("div", { class: "bar" }, u.erase, u.recover, u.recoverFile), u.slotNote),
       step(2, t("smpStep2"), u.modes, u.modeHelp, u.filesPane, u.chopPane),
       step(3, t("smpStep3"), el("div", { class: "bar" }, el("span", { class: "dim", text: t("smpName") }), u.name, u.send, u.prog),
         el("div", { class: "bar" }, el("span", { class: "dim", text: t("smpPlayOn") }), u.play), u.where)));
@@ -7913,9 +7972,12 @@ function renderSamples() {
   }
   const cur = dev.smp.slots[P.slot];
   setLabel(u.erase, t("smpEraseSlot").replace("{n}", P.slot + 1));
-  u.erase.disabled = smpBusy || !cur.zones;
+  u.erase.disabled = smpBusy || !cur.zones || (P.slot === 3 && dev.smp.legacy);
+  u.recover.hidden = P.slot === 3;
+  u.recover.disabled = smpBusy;
   u.slotNote.textContent = (cur.zones ? t("smpReplaces").replace("{n}", P.slot + 1).replace("{x}", cur.name || "—") : t("smpSlotFree").replace("{n}", P.slot + 1))
     + (n >= 4 && P.slot >= 2 ? " " + t("smpKitHint") : "");
+  if (P.slot === 3 && dev.smp.legacy) u.slotNote.textContent = t("smpLegacy");
   /* 2 */
   for (const b of u.modes.children) b.setAttribute("aria-selected", b.dataset.m === P.mode ? "true" : "false");
   u.filesPane.hidden = P.mode !== "files";
@@ -8000,7 +8062,7 @@ function smpButtons() {
   let ready;
   if (P.mode === "files") ready = P.draft.files.length && draftBytes(P.draft) <= draftCapacity(k) && P.draft.name;
   else { const U = chopUsed(), over = U.use.reduce((a, q) => a + ((q.end - q.start + 1) >> 1), 0) > draftCapacity(k); ready = CH.x && U.use.length && !over && CH.name; }
-  u.send.disabled = smpBusy || !ready;
+  u.send.disabled = smpBusy || !ready || (k === 3 && dev.smp.legacy);
   for (const b of u.play.children) b.disabled = smpBusy || !x.zones || !hasTracks();
   u.where.textContent = t("smpWhere").replace(/\{n\}/g, k + 1);
 }
@@ -8241,7 +8303,8 @@ function kitButtons() {
   const ok = !!dev && !!dev.smp, any = kitDraft.pads.some(Boolean), pair = kitDraft.slot === KIT_PAIR;
   const over = pair ? !kitSplit(kitDraft.pads, kitRoom()) : kitBytes(kitDraft.pads) > kitRoom();
   setLabel(u.send, t("kitSend").replace("{x}", kitDest()));
-  u.send.disabled = !ok || smpBusy || !any || over || !kitDraft.name || (!kitHas4() && kitDraft.slot >= 3);
+  u.send.disabled = !ok || smpBusy || !any || over || !kitDraft.name || (!kitHas4() && kitDraft.slot >= 3)
+    || (dev?.smp?.legacy && kitSlots().includes(3));
   const sl = kitSlots().map((k) => ok && dev.smp.slots[k]);
   u.use.disabled = !ok || smpBusy || !sl.some((x) => x && x.zones) || !hasTracks();
   u.use.title = dev && dev.kitNames && kitIndexOf(kitDraft.slot) < 0 ? t("kitNoKit") : "";
@@ -8259,6 +8322,7 @@ function kitMatch() {
    nothing old plays on a lane the kit leaves empty */
 async function kitSend() {
   const d = kitDraft.slot, ks = kitSlots(d);
+  if (dev?.smp?.legacy && ks.includes(3)) { sayK("bkLegacy", "USR4"); return; }
   if (!kitDraft.pads.some(Boolean)) { sayK("kitNone"); return; }
   const parts = ks.length > 1 ? kitSplit(kitDraft.pads, kitRoom()) : [kitDraft.pads.map((p, l) => (p ? l : -1)).filter((l) => l >= 0)];
   if (!parts) { sayK("kitOver"); return; }

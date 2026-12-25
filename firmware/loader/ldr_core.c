@@ -96,9 +96,7 @@ static void ldr_records_drop(void)
     ldr_record_clear();
     for (s = LDR_REC_HI; s > LDR_REC_LO; s -= 0x1000u) {
         uint8_t r[80];
-#if FELUCCA_BT_AUDIO
         if (s > FM1_RF_VM_LO && s <= FM1_RF_VM_HI) continue;
-#endif
         if (ldr_fread(s - 0x100u, r, 80))
             break;
         if (ota_rd16(r + 6) == 0x5441u && ota_rd16(r) && ota_rd16(r) == ota_crc16(r + 2, 78, 0))

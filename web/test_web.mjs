@@ -34,7 +34,7 @@ const E = vm.runInNewContext(proto + `
    CHOP, chopNovelty, chopHits, chopSnap, chopGrid, chopEqual, chopList, chopPick, chopFit, chopZones, wavFile, zipStore, crc32,
    UP, bank, capturePatch, auditionPatch, startWatch, libraryFile, readLibraryFile, paramKeys, patternFromSteps, stepsFromPattern, upName,
    mixer, GM_DRUM, drumName, parseNotes, fmtValue, F, DRUM_LANES, LV_NAMES, emptyDrum, lockable, MICRO, FC, fillGet, fillSet, pack7, unpack7,
-   loudDb, matchGains, withGain, LEVEL_MIN, backupCapture, backupRestore, backupObjects, b64enc, b64dec, FM6, KIT, kitPad, kitZones, kitLen, kitBytes, kitFit, kitSplit, kitLaneOf, kitPlace, zipRead, ROLL, SMF, ARR, mockSettings, fm6CartWrite, fm6CartPreset, fm6CartSlots, fm6CartPresets, DSYN, DSYN_MOCK_NAMES, DSYN_MOCK_KITS, SetGate, bkProjFormat, bkDevFormat, bkFwAtLeast, THEME, FM1_PORT_ED: FM1_PORT, fm1Ports, LOOP, LIVE, LVX, SONGF, songCapture, songLoad, songObjects })`,
+   loudDb, matchGains, withGain, LEVEL_MIN, backupCapture, backupRestore, backupObjects, copyUSR4Backup, b64enc, b64dec, FM6, KIT, kitPad, kitZones, kitLen, kitBytes, kitFit, kitSplit, kitLaneOf, kitPlace, zipRead, ROLL, SMF, ARR, mockSettings, fm6CartWrite, fm6CartPreset, fm6CartSlots, fm6CartPresets, DSYN, DSYN_MOCK_NAMES, DSYN_MOCK_KITS, SetGate, bkProjFormat, bkDevFormat, bkFwAtLeast, THEME, FM1_PORT_ED: FM1_PORT, fm1Ports, LOOP, LIVE, LVX, SONGF, songCapture, songLoad, songObjects })`,
 { setTimeout, clearTimeout, setInterval, clearInterval, console, TextEncoder, TextDecoder, Blob, Response, DecompressionStream });
 
 async function editorMock() {
@@ -667,6 +667,23 @@ async function editorSampleCapacity() {
   const beyond = E.parse[C.SMP_WRITE](await device.rq(E.req.smpWrite(3, 72 * 1024, new Uint8Array(256))));
   const full = E.parse[C.SMP_WRITE](await device.rq(E.req.smpWrite(2, 72 * 1024, new Uint8Array(256))));
   ok(last.rc === 0 && beyond.rc === 1 && full.rc === 0, "samples: mock rejects the reserved USR4 range, same offset available in USR3");
+  /* Legacy 80KiB object can be exported and copied without re-encoding. */
+  const oldMax = E.buildSlot("OLD MAX", [{ s: new Int16Array(SMP.MAX_DATA * 2), root: 60 }]);
+  const raw = new Uint8Array(SMP.SLOT_SIZE).fill(255);
+  raw.set(oldMax.hdr); raw.set(oldMax.data, SMP.DATA_OFF);
+  device.m.state.smp[3].legacy = raw;
+  device.m.state.smp[3].zones = 1; device.m.state.smp[3].name = "OLD MAX"; device.m.state.smp[3].len = SMP.MAX_DATA;
+  const siLegacy = E.parse[C.SMP_INFO](await device.rq(E.req.smpInfo()));
+  ok(siLegacy.legacy, "legacy read-only status survives the protocol parser");
+  const arc = await E.backupCapture(device.rq, { version: "2.8.5" });
+  ok(eq(E.backupObjects(arc).get(35), raw), "legacy: normal backup captures all 80KiB exactly");
+  const rejected = await device.rq(E.req.smpErase(3), { timeout: 2500, retries: 0 });
+  ok(E.parse[C.SMP_ERASE](rejected).rc === 7 && eq(device.m.state.smp[3].legacy, raw), "legacy: ordinary erase rejected");
+  await E.copyUSR4Backup(device.rq, arc, 1);
+  ok(eq(device.m.state.smp[1].flash, raw) && eq(device.m.state.smp[3].legacy, raw), "legacy: exact full backup copied to independent USR2");
+  calls.length = 0;
+  const oversizedTarget = await E.copyUSR4Backup(spy, arc, 3).then(() => null, e => e);
+  ok(oversizedTarget?.code === "bkLegacy" && !calls.length, "legacy: overlapping destination refused before any command");
   device.done();
 }
 /* ------------------------------------- editor v6: backup / restore --- */

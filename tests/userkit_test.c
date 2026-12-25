@@ -82,7 +82,6 @@ int main(void)
     check(DRUM_SYN == DRUM_USR + 5u && DRUM_KITS == DRUM_SYN + 4u && !strcmp(DRUM_KIT_NAMES[DRUM_USR], "USR1") && !strcmp(DRUM_KIT_NAMES[DRUM_USR + 3u], "USR4") &&
           !strcmp(DRUM_KIT_NAMES[DRUM_PAIR], "USR3+4") && DRUM_PAIR == DRUM_SYN - 1u && !strcmp(DRUM_KIT_NAMES[DRUM_SAMPLED], "808"),
           "KIT: USR1..USR4, USR3+4 after the synthesised kits (the old kit numbers kept)");
-#if FELUCCA_BT_AUDIO
     check(SMP_USER_OFF(0u) == 0xA0000u && SMP_USER_OFF(2u) == 0xC8000u &&
           SMP_USER_OFF(3u) == FM1_RF_VM_HI && SMP_SLOT_SIZE(0u) == 0x14000u &&
           SMP_SLOT_SIZE(2u) == 0x14000u && SMP_SLOT_SIZE(3u) == 0x12000u &&
@@ -111,19 +110,11 @@ int main(void)
         check(!usr_nz[at], "oversized old USR4 is rejected rather than reading into settings");
         memset(h, 0xFF, sizeof *h);
     }
-#else
-    check(SMP_USER_OFF(0u) == 0xA0000u && SMP_USER_OFF(2u) == 0xC8000u && SMP_USER_OFF(3u) == 0xE7000u &&
-          FL_STORE_OK(0xE7000u, 0x14000u) && !FL_STORE_OK(0xE7000u, 0x14001u) && !FL_STORE_OK(0xFB000u, 0x1000u) &&
-          SMP_USER_OFF(3u) >= FL_FM6_HI && SMP_USER_OFF(3u) + SMP_USER_SIZE <= FL_GLOB_LO && !strcmp(SMP_ALL_NAMES[SMP_NSETS + 3u], "USR4"),
-          "USR4: 0xE7000..0xFAFFF, after the FM6 bank, before the settings; the store may write it, not past it");
-#endif
 
     check(FM1_LOADER_RANGE_OK(0x92F00u, 256u) && FM1_LOADER_RANGE_OK(0x93000u, 256u) &&
           !FM1_LOADER_RANGE_OK(0x92FFFu, 2u), "loader update operations must not cross application/record boundary");
-#if FELUCCA_BT_AUDIO
     check(!FM1_LOADER_RANGE_OK(FM1_RF_VM_LO-128u, 256u) && !FM1_LOADER_RANGE_OK(FM1_RF_VM_HI-128u, 256u)
           && !FM1_LOADER_RANGE_OK(FM1_RF_VM_LO, 4096u), "loader cannot cross or write reserved RF sectors");
-#endif
 
     TDRUM->p[P_E0] = (int16_t)DRUM_USR;                  /* USR1 */
     quiet();
