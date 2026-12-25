@@ -1,0 +1,9 @@
+# Optimist radio sources
+
+From [w0ts/optimist](https://github.com/w0ts/optimist/tree/209c1f7fc9e443b0552cf80447cb45c07b2c65a7), commit `209c1f7fc9e443b0552cf80447cb45c07b2c65a7`. The upstream paths are `firmware/src/{bt,ble,core,io}` and `firmware/hal`. Only the Classic audio stack, radio bring-up and its dependencies are used; no Optimist sequencer, UI, factory songs, Wi-Fi or BLE MIDI are needed. `hal/ble_rf_tables.h` is the upstream `hal/ble_rf_tables_v15.h` under its compile-time name.
+
+SLOOP's only modification inside the imported sources (2026-12-25) is the capacity in `bt/bt_audio.h`: a third volatile candidate protects two successfully paired devices. Only two valid bonds are written to the original settings side record. Radio and codec implementations are unchanged. The generic pi32 build does not compile optional ARM/AVR assembly; the original micro-ecc source snapshot and licence are retained in full so it remains attributable and straightforward to update.
+
+See the [upstream licensing notes](https://github.com/w0ts/optimist/blob/209c1f7fc9e443b0552cf80447cb45c07b2c65a7/LICENSING.md#the-bluetooth-stack-gpl-30-only-or-mpl-20). SLOOP uses the GPL-3.0-only option for the dual-licensed stack. The Android/Broadcom SBC encoder and radio configuration tables retain Apache-2.0 notices; micro-ecc retains BSD-2-Clause; the small console helpers are GPL-3.0-only. Original source headers are retained. Additional licence texts are in `licenses/`; SLOOP's GPL licence is at the project root.
+
+The Apache-2.0 RF table is inherited from Optimist's public capture of M-VAVE V15 radio initialization; its copyright/derivation notice is in the file itself. See [M-VAVE THIRD_PARTY.md](https://github.com/m-vave/fm1_open/blob/main/THIRD_PARTY.md). The capture tools are upstream; SLOOP does not generate, substitute, or distribute an individual device's RF calibration.
