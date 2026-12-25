@@ -167,9 +167,27 @@ int main(int argc, char **argv)
     memcpy(nor, old + ofo, 0x93000);
     memcpy(head, nor, sizeof head);
     put_record();
+    static uint8_t rf_before[0x3000], persistent_before[0x6D000];
+    /* Seed normal project slots A–D, working project, settings, presets,
+     * all user samples and unused regions. Only OTA staging can be erased. */
+    for (uint32_t at = 0x93000u; at < sizeof nor; at += 0x1000u)
+        if (at < 0xE0000u || at >= 0xE5000u)
+            memset(nor + at, (int)(at >> 12), 0x1000u);
+    memset(nor + FM1_RF_VM_LO, 0x5A, FM1_RF_VM_HI - FM1_RF_VM_LO);
+    /* RF data must be immune even to plausible obsolete update metadata. */
+    for (uint32_t at = FM1_RF_VM_LO; at < FM1_RF_VM_HI; at += 0x1000u)
+        memcpy(nor + at + 0xF00, nor + 0xE4F00, 80);
+    memcpy(rf_before, nor + FM1_RF_VM_LO, sizeof rf_before);
+    memcpy(persistent_before, nor + 0x93000u, sizeof persistent_before);
     rc = ldr_session();
     printf("  rc %d, %u requests, %u sector erases\n", rc, requests, erases);
     bad += check("install completes", rc == 0);
+    bad += check("all three RF calibration/BTIF sectors preserved byte for byte",
+                 !memcmp(nor + FM1_RF_VM_LO, rf_before, sizeof rf_before));
+    bad += check("all project, sample, preset, setting and spare bytes preserved",
+                 !memcmp(nor + 0x93000u, persistent_before, 0xE0000u - 0x93000u) &&
+                 !memcmp(nor + 0xE5000u, persistent_before + 0xE5000u - 0x93000u,
+                         0x100000u - 0xE5000u));
     bad += check("app area == the new package's flash.bin", !memcmp(nor + 0x4000, logical + nfo + 0x4000, 0x93000 - 0x4000));
     bad += check("flash head [0, 0x4000) untouched", !memcmp(nor, head, sizeof head));
     bad += check("finish asked (0xF0000000)", f0_asked >= 1);

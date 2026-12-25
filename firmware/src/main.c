@@ -242,6 +242,9 @@ UI_SMALL static void fm1_main(void)
 #if FELUCCA_UART
     uart_midi_init();
 #endif
+#if FELUCCA_BT_AUDIO
+    bti_attach();
+#endif
     timer5_start();
     fm1_guard_lock_top();
     fm1_irq_enable_all();
@@ -258,6 +261,9 @@ UI_SMALL static void fm1_main(void)
         uint32_t m = fm1_ms;
         fm1_wdt_feed();
         usb_retry(fm1_ms);
+#if FELUCCA_BT_AUDIO
+        sloop_bt_poll(m);
+#endif
         if ((uint32_t)(m - healthy_since) >= 30000u && bootguard.pending) {
             bootguard_clear(&bootguard);     /* 30 s of this boot, even if TIMER4 survived reset */
         }

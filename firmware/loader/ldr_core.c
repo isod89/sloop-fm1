@@ -31,6 +31,7 @@
 #define LDR_APP_LO 0x4000u
 #define LDR_APP_HI 0x93000u
 #define LDR_REC_LO 0x93000u                     /* update records live above the app ... */
+#include "../hal/fm1_rf_vm.h"
 #define LDR_REC_HI 0xFC000u                     /* ... and below Felucca's globals */
 
 static int ldr_fread(uint32_t off, void *p, uint32_t n);
@@ -95,6 +96,7 @@ static void ldr_records_drop(void)
     ldr_record_clear();
     for (s = LDR_REC_HI; s > LDR_REC_LO; s -= 0x1000u) {
         uint8_t r[80];
+        if (s > FM1_RF_VM_LO && s <= FM1_RF_VM_HI) continue;
         if (ldr_fread(s - 0x100u, r, 80))
             break;
         if (ota_rd16(r + 6) == 0x5441u && ota_rd16(r) && ota_rd16(r) == ota_crc16(r + 2, 78, 0))

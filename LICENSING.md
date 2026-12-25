@@ -12,9 +12,8 @@ Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
 
 ## What is code (GPL-3.0-only)
 
-Every file in this tree that carries an `SPDX-License-Identifier: GPL-3.0-only` header (one source file
-carries another: `firmware/src/fm6_core.c`, msfa, Apache-2.0, below; the firmware built with it is
-GPL-3.0-only as a whole):
+Every file in this tree that carries an `SPDX-License-Identifier: GPL-3.0-only` header (the components
+listed below retain their corresponding upstream licences; the firmware as a whole is GPL-3.0-only):
 
 - the firmware: `firmware/` (app, HAL, update loader)
 - the build script and tools: `build.sh`, `tools/`
@@ -51,6 +50,7 @@ assets, is entirely governed by the GPL.
 | klattsch by Tony Gies (<https://github.com/tgies/klattsch>): design reference for the VOICE (formant) engine; no code copied. Formant data from Klatt (1980) / Hillenbrand et al. (1995) | MIT (klattsch) | credit only |
 | msfa by Google Inc. and Pascal Gauthier, from Dexed (<https://github.com/asb2m10/dexed>): the FM6 engine's synthesis (SLOOP 2.4), ported to integer C for Felucca 1.0 by Leo Kuroshita (Dexed itself is GPL-3.0; only msfa is used; the FM6 factory patches are Felucca's own) | Apache-2.0 | `firmware/src/fm6_core.c`, `LICENSES/Apache-2.0-msfa.txt` |
 | DaisySP (Electrosmith, Emilie Gillet) and Rings' sympathetic strings (Emilie Gillet): the PHYS engine's models (SLOOP 2.5, from Felucca 1.0, ported to fixed point by Leo Kuroshita) | MIT | `firmware/src/phys_dsp.c`, `firmware/src/phys_symp.c` (the notice is in each file) |
+| Optimist by w0ts and contributors, optional Bluetooth Classic A2DP source | GPL-3.0-only option of GPL-3.0-only OR MPL-2.0; original GPL-only files remain GPL-3.0-only; SBC and RF tables Apache-2.0, micro-ecc BSD-2-Clause | [pinned vendor source, original notices and licence texts](firmware/vendor/optimist/README.md) |
 | JieLi AC79 SDK: `uboot.boot`, `cfg_tool.bin`, `eq_cfg_hw.bin` are read from your SDK checkout at build time and placed in the package; no SDK files are in this tree | Apache-2.0 | <https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK> |
 
 ## Contributions
@@ -68,4 +68,17 @@ by those owners.
 
 ## Radio
 
-Felucca never enables the Bluetooth / Wi-Fi radio of the hardware.
+The default SLOOP build never enables Bluetooth or Wi-Fi. The experimental, explicitly opt-in
+`FELUCCA_BT_AUDIO=1` profile imports Optimist's Bluetooth Classic A2DP source
+at [209c1f7f](https://github.com/w0ts/optimist/tree/209c1f7fc9e443b0552cf80447cb45c07b2c65a7).
+Its RF start-up table is an Apache-2.0 derivative of the register writes recorded from the publicly
+released M-VAVE V15 recovery firmware and JieLi AC79 SDK, as documented by
+[Optimist](https://github.com/w0ts/optimist/blob/209c1f7fc9e443b0552cf80447cb45c07b2c65a7/LICENSING.md)
+and [M-VAVE's third-party notice](https://github.com/m-vave/fm1_open/blob/main/THIRD_PARTY.md).
+The original table notice is preserved. Individual radio calibration is read only from each user's own
+device; this repository contains no device calibration or pairing records.
+
+This is an experimental source contribution, not a claim of regulatory approval, Bluetooth qualification,
+or verified radio performance on every FM-1 revision. The default build is unaffected.
+Do not distribute binary builds without addressing the inherited asset terms above and any applicable
+hardware/regulatory requirements.

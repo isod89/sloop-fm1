@@ -30,11 +30,11 @@ const HERE = fileURLToPath(new URL(".", import.meta.url));
 const html = readFileSync(join(HERE, "editor.html"), "utf8");
 const proto = html.slice(html.indexOf("/*PROTO-BEGIN*/"), html.indexOf("/*PROTO-END*/"));
 const E = vm.runInNewContext(proto + `
-;({ frame, unframe, parse, req, Link, parseWav, resample, normalize, rootFromName, buildSlot, makeMockDevice, CMD, SMP,
+;({ frame, unframe, parse, req, Link, parseWav, resample, normalize, rootFromName, buildSlot, makeMockDevice, CMD, SMP, sampleCapacity, sampleSlotBytes,
    CHOP, chopNovelty, chopHits, chopSnap, chopGrid, chopEqual, chopList, chopPick, chopFit, chopZones, wavFile, zipStore, crc32,
    UP, bank, capturePatch, auditionPatch, startWatch, libraryFile, readLibraryFile, paramKeys, patternFromSteps, stepsFromPattern, upName,
    mixer, GM_DRUM, drumName, parseNotes, fmtValue, F, DRUM_LANES, LV_NAMES, emptyDrum, lockable, MICRO, FC, fillGet, fillSet, pack7, unpack7,
-   loudDb, matchGains, withGain, LEVEL_MIN, backupCapture, backupRestore, backupObjects, b64enc, b64dec, FM6, KIT, kitPad, kitZones, kitLen, kitBytes, kitFit, kitSplit, kitLaneOf, kitPlace, zipRead, ROLL, SMF, ARR, mockSettings, fm6CartWrite, fm6CartPreset, fm6CartSlots, fm6CartPresets, DSYN, DSYN_MOCK_NAMES, DSYN_MOCK_KITS, SetGate, bkProjFormat, bkDevFormat, bkFwAtLeast, THEME, FM1_PORT_ED: FM1_PORT, fm1Ports, LOOP, LIVE, LVX, SONGF, songCapture, songLoad, songObjects })`,
+   loudDb, matchGains, withGain, LEVEL_MIN, backupCapture, backupRestore, backupObjects, copyUSR4Backup, b64enc, b64dec, FM6, KIT, kitPad, kitZones, kitLen, kitBytes, kitFit, kitSplit, kitLaneOf, kitPlace, zipRead, ROLL, SMF, ARR, mockSettings, fm6CartWrite, fm6CartPreset, fm6CartSlots, fm6CartPresets, DSYN, DSYN_MOCK_NAMES, DSYN_MOCK_KITS, SetGate, bkProjFormat, bkDevFormat, bkFwAtLeast, THEME, FM1_PORT_ED: FM1_PORT, fm1Ports, LOOP, LIVE, LVX, SONGF, songCapture, songLoad, songObjects })`,
 { setTimeout, clearTimeout, setInterval, clearInterval, console, TextEncoder, TextDecoder, Blob, Response, DecompressionStream });
 
 async function editorMock() {
@@ -84,7 +84,7 @@ async function editorMock() {
   /* sample upload as smpUpload() does it */
   const s = Int16Array.from({ length: 3000 }, (_, i) => Math.round(8000 * Math.sin(i / 7)));
   const { hdr, data } = E.buildSlot("test", [{ s, root: 60 }]);
-  let rc = E.parse[E.CMD.SMP_BEGIN](await rq(E.req.smpBegin(1), { timeout: 1000, retries: 0 })).rc;
+  let rc = E.parse[E.CMD.SMP_BEGIN](await rq(E.req.smpBegin(1, data.length), { timeout: 1000, retries: 0 })).rc;
   for (let off = 0; off < data.length && !rc; off += 256) {
     rc = E.parse[E.CMD.SMP_WRITE](await rq(E.req.smpWrite(1, E.SMP.DATA_OFF + off, data.subarray(off, off + 256)), { timeout: 1000 })).rc;
   }
@@ -599,6 +599,93 @@ async function editorV9() {
   old.done();
 }
 
+/* Sample slot limits differ on builds that reserve the RF calibration area. */
+async function editorSampleCapacity() {
+  const C = E.CMD, { SMP } = E;
+  const legacy = E.parse[C.SMP_INFO](Uint8Array.from([4, 80, ...Array(12).fill(0)]));
+  const narrow = E.parse[C.SMP_INFO](Uint8Array.from([4, 72, ...Array(12).fill(0), 80, 80, 80, 72]));
+  ok(eq(legacy.slots.map((x) => x.capacityKiB), [80, 80, 80, 80]) &&
+     eq(narrow.slots.map((x) => x.capacityKiB), [80, 80, 80, 72]), "samples: old reply valid, optional tail preserves individual capacities");
+  const minOnly = E.parse[C.SMP_INFO](Uint8Array.from([4, 72, ...Array(12).fill(0)]));
+  ok(eq(minOnly.slots.map((x) => x.capacityKiB), [72, 72, 72, 72]), "samples: minimum-only extension is always conservative");
+  let refused = false;
+  try { E.parse[C.SMP_INFO](Uint8Array.from([4, 72, ...Array(12).fill(0), 80, 80])); } catch (e) { refused = true; }
+  ok(refused, "samples: partial capacity extension rejected");
+  const cap = E.sampleCapacity(narrow, 3);
+  ok(cap === 72 * 1024 - SMP.DATA_OFF && E.sampleCapacity(narrow, 2) === SMP.MAX_DATA && E.sampleSlotBytes(narrow, 4) === 0,
+     "samples: exact data budgets exclude slot header and missing slots have no room");
+  const fits = E.buildSlot("fit", [{ s: new Int16Array(cap * 2), root: 60 }], cap);
+  refused = false;
+  try { E.buildSlot("large", [{ s: new Int16Array(cap * 2 + 1), root: 60 }], cap); } catch (e) { refused = true; }
+  ok(fits.data.length === cap && refused, "samples: exact 72 KiB slot fits; one byte more rejected before upload");
+  const pads = [{ s: new Int16Array((cap + 512) * 2) }, { s: new Int16Array((cap - 512) * 2) }];
+  const pair = E.kitSplit(pads, [SMP.MAX_DATA, cap]);
+  ok(eq(pair[0], [0]) && eq(pair[1], [1]), "samples: split kit uses 80 KiB and 72 KiB independently");
+  const device = attachMock({ sampleSlots: [80, 80, 80, 72] });
+  const o = (id, d) => ({ id, len: d.length, crc: E.crc32(d), data: E.b64enc(d) });
+  const file = (s) => ({ format: "sloop-backup", version: 1, objects: [o(0, new Uint8Array()), o(1, new Uint8Array()), o(35, s)] });
+  const data = new Uint8Array(72 * 1024 + 1);
+  const calls = [];
+  async function spy(request, options) {
+    calls.push(request[0]);
+    if (![C.INFO, C.SMP_INFO].includes(request[0])) throw new Error("WRITE_ATTEMPTED");
+    return device.rq(request, options);
+  }
+  let err = await E.backupRestore(spy, file(data)).then(() => null, (e) => e);
+  ok(err?.code === "bkCapacity" && eq(calls, [C.INFO, C.SMP_INFO]), "samples: oversized USR4 backup rejected before any write");
+  const exact = new Uint8Array(SMP.DATA_OFF + fits.data.length); exact.set(fits.hdr); exact.set(fits.data, SMP.DATA_OFF);
+  calls.length = 0;
+  err = await E.backupRestore(spy, file(exact)).then(() => null, (e) => e);
+  ok(err?.message === "WRITE_ATTEMPTED" && calls[2] === C.BK_PUT, "samples: valid exact-capacity backup passes preflight");
+  calls.length = 0;
+  err = await E.backupRestore(spy, file(new Uint8Array(SMP.DATA_OFF + 1))).then(() => null, (e) => e);
+  ok(err?.code === "bkBad" && eq(calls, [C.INFO, C.SMP_INFO]), "samples: malformed sample length rejected before any write");
+  calls.length = 0;
+  err = await E.backupRestore(spy, file(new Uint8Array(SMP.DATA_OFF))).then(() => null, (e) => e);
+  ok(err?.code === "bkBad" && eq(calls, [C.INFO, C.SMP_INFO]), "samples: header-only backup is rejected before any write");
+  ok(eq(E.req.smpBegin(3, 0x12345)[1], [3, 0x45, 0x46, 0x04]),
+     "samples: BEGIN carries exact 21-bit data length in little-endian 7-bit fields");
+  refused = [undefined, 0, -1, 1.5, 0x200000].every((len) => {
+    try { E.req.smpBegin(3, len); return false; } catch (e) { return true; }
+  });
+  ok(refused, "samples: source editor cannot send a missing, zero, fractional or out-of-range BEGIN length");
+  const tiny = E.buildSlot("keep", [{ s: new Int16Array(16), root: 60 }]);
+  let begun = E.parse[C.SMP_BEGIN](await device.rq(E.req.smpBegin(3, tiny.data.length)));
+  await device.rq(E.req.smpWrite(3, SMP.DATA_OFF, tiny.data));
+  const ended = E.parse[C.SMP_END](await device.rq(E.req.smpEnd(3, tiny.hdr)));
+  const prior = device.m.state.smp[3].flash.slice();
+  const noLength = E.parse[C.SMP_BEGIN](await device.rq([C.SMP_BEGIN, [3]]));
+  const tooBig = E.parse[C.SMP_BEGIN](await device.rq(E.req.smpBegin(3, cap + 1)));
+  ok(begun.rc === 0 && ended.rc === 0 && noLength.rc === 1 && tooBig.rc === 1 &&
+     device.m.state.smp[3].name === "KEEP" && eq(prior, device.m.state.smp[3].flash),
+     "samples: legacy/oversize USR4 BEGIN refuses before erasing the saved header or data");
+  const legacyOther = E.parse[C.SMP_BEGIN](await device.rq([C.SMP_BEGIN, [2]]));
+  ok(legacyOther.rc === 0, "samples: legacy BEGIN remains compatible in the other RF-safe slots");
+  begun = E.parse[C.SMP_BEGIN](await device.rq(E.req.smpBegin(3, cap)));
+  ok(begun.rc === 0, "samples: RF-safe USR4 exact-capacity BEGIN accepted");
+  const last = E.parse[C.SMP_WRITE](await device.rq(E.req.smpWrite(3, 72 * 1024 - 256, new Uint8Array(256))));
+  const beyond = E.parse[C.SMP_WRITE](await device.rq(E.req.smpWrite(3, 72 * 1024, new Uint8Array(256))));
+  const full = E.parse[C.SMP_WRITE](await device.rq(E.req.smpWrite(2, 72 * 1024, new Uint8Array(256))));
+  ok(last.rc === 0 && beyond.rc === 1 && full.rc === 0, "samples: mock rejects the reserved USR4 range, same offset available in USR3");
+  /* Legacy 80KiB object can be exported and copied without re-encoding. */
+  const oldMax = E.buildSlot("OLD MAX", [{ s: new Int16Array(SMP.MAX_DATA * 2), root: 60 }]);
+  const raw = new Uint8Array(SMP.SLOT_SIZE).fill(255);
+  raw.set(oldMax.hdr); raw.set(oldMax.data, SMP.DATA_OFF);
+  device.m.state.smp[3].legacy = raw;
+  device.m.state.smp[3].zones = 1; device.m.state.smp[3].name = "OLD MAX"; device.m.state.smp[3].len = SMP.MAX_DATA;
+  const siLegacy = E.parse[C.SMP_INFO](await device.rq(E.req.smpInfo()));
+  ok(siLegacy.legacy, "legacy read-only status survives the protocol parser");
+  const arc = await E.backupCapture(device.rq, { version: "2.8.5" });
+  ok(eq(E.backupObjects(arc).get(35), raw), "legacy: normal backup captures all 80KiB exactly");
+  const rejected = await device.rq(E.req.smpErase(3), { timeout: 2500, retries: 0 });
+  ok(E.parse[C.SMP_ERASE](rejected).rc === 7 && eq(device.m.state.smp[3].legacy, raw), "legacy: ordinary erase rejected");
+  await E.copyUSR4Backup(device.rq, arc, 1);
+  ok(eq(device.m.state.smp[1].flash, raw) && eq(device.m.state.smp[3].legacy, raw), "legacy: exact full backup copied to independent USR2");
+  calls.length = 0;
+  const oversizedTarget = await E.copyUSR4Backup(spy, arc, 3).then(() => null, e => e);
+  ok(oversizedTarget?.code === "bkLegacy" && !calls.length, "legacy: overlapping destination refused before any command");
+  device.done();
+}
 /* ------------------------------------- editor v6: backup / restore --- */
 async function editorBackup() {
   const C = E.CMD;
@@ -612,7 +699,7 @@ async function editorBackup() {
   await rq(E.req.project(1, 2), { timeout: 4000, retries: 0 });
   const s = Int16Array.from({ length: 3000 }, (_, i) => Math.round(8000 * Math.sin(i / 7)));
   const { hdr, data } = E.buildSlot("test", [{ s, root: 60 }]);
-  await rq(E.req.smpBegin(1), { timeout: 1000, retries: 0 });
+  await rq(E.req.smpBegin(1, data.length), { timeout: 1000, retries: 0 });
   for (let off = 0; off < data.length; off += 256) await rq(E.req.smpWrite(1, E.SMP.DATA_OFF + off, data.subarray(off, off + 256)), { timeout: 1000 });
   await rq(E.req.smpEnd(1, hdr), { timeout: 2000, retries: 0 });
   const A = await E.backupCapture(rq, info);
@@ -623,7 +710,13 @@ async function editorBackup() {
   await rq(E.req.smpErase(1), { timeout: 2500, retries: 0 });
   await rq(E.req.set(0, 3, 5));
   await rq(E.req.project(1, 1), { timeout: 4000, retries: 0 });
-  await E.backupRestore(rq, JSON.parse(JSON.stringify(A)));   /* as written to disk and read back */
+  const restoreBegin = [];
+  await E.backupRestore(async (req, opts) => {
+    if (req[0] === C.SMP_BEGIN) restoreBegin.push(req[1]);
+    return rq(req, opts);
+  }, JSON.parse(JSON.stringify(A)));   /* as written to disk and read back */
+  ok(restoreBegin.length === 1 && eq(restoreBegin[0], E.req.smpBegin(1, obj(33).len - E.SMP.DATA_OFF)[1]),
+     "backup: restore announces exact sample data bytes before erasing the target slot");
   const B = await E.backupCapture(rq, info);
   ok(js(B.objects) === js(A.objects), "backup: restore -> the same bytes again (presets, projects, samples, settings)");
   const bad = JSON.parse(JSON.stringify(A));
@@ -1787,6 +1880,7 @@ await editorV5();
 await editorV7();
 await editorV8();
 await editorV9();
+await editorSampleCapacity();
 await editorBackup();
 await editor25();
 await editorDsyn();

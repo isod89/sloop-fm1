@@ -82,10 +82,39 @@ int main(void)
     check(DRUM_SYN == DRUM_USR + 5u && DRUM_KITS == DRUM_SYN + 4u && !strcmp(DRUM_KIT_NAMES[DRUM_USR], "USR1") && !strcmp(DRUM_KIT_NAMES[DRUM_USR + 3u], "USR4") &&
           !strcmp(DRUM_KIT_NAMES[DRUM_PAIR], "USR3+4") && DRUM_PAIR == DRUM_SYN - 1u && !strcmp(DRUM_KIT_NAMES[DRUM_SAMPLED], "808"),
           "KIT: USR1..USR4, USR3+4 after the synthesised kits (the old kit numbers kept)");
-    check(SMP_USER_OFF(0u) == 0xA0000u && SMP_USER_OFF(2u) == 0xC8000u && SMP_USER_OFF(3u) == 0xE7000u &&
-          FL_STORE_OK(0xE7000u, 0x14000u) && !FL_STORE_OK(0xE7000u, 0x14001u) && !FL_STORE_OK(0xFB000u, 0x1000u) &&
-          SMP_USER_OFF(3u) >= FL_FM6_HI && SMP_USER_OFF(3u) + SMP_USER_SIZE <= FL_GLOB_LO && !strcmp(SMP_ALL_NAMES[SMP_NSETS + 3u], "USR4"),
-          "USR4: 0xE7000..0xFAFFF, after the FM6 bank, before the settings; the store may write it, not past it");
+    check(SMP_USER_OFF(0u) == 0xA0000u && SMP_USER_OFF(2u) == 0xC8000u &&
+          SMP_USER_OFF(3u) == FM1_RF_VM_HI && SMP_SLOT_SIZE(0u) == 0x14000u &&
+          SMP_SLOT_SIZE(2u) == 0x14000u && SMP_SLOT_SIZE(3u) == 0x12000u &&
+          FL_STORE_OK(FM1_RF_VM_HI, 0x12000u) && !FL_STORE_OK(FM1_RF_VM_HI, 0x12001u) &&
+          !FL_STORE_OK(FM1_RF_VM_LO, 0x1000u) && !FL_RANGE_OK(0xE8000u, 0x1000u) &&
+          !FL_STORE_OK(0xE9000u, 0x1000u) && SMP_USER_OFF(3u) + SMP_SLOT_SIZE(3u) == FL_GLOB_LO &&
+          !strcmp(SMP_ALL_NAMES[SMP_NSETS + 3u], "USR4"),
+          "RF sectors protected; USR1–3 unchanged; USR4 = 72 KiB and ends before settings");
+    /* Every sector, including both RF boundaries, is checked independently. */
+    uint32_t differences = 0;
+    for (uint32_t at = 0; at < 0x100000u; at += 0x1000u) {
+        int expected = (at >= 0x97000u && at < 0xE7000u) ||
+            (at >= 0xEA000u && at < 0xFF000u);
+        differences += !!FL_RANGE_OK(at, 0x1000u) != expected;
+    }
+    check(!differences, "all 256 sectors: same project/FM6/OTA/global ranges, exact RF exclusions");
+    check(!FL_RANGE_OK(FM1_RF_VM_LO-256u, 272u) &&
+          !FL_RANGE_OK(FM1_RF_VM_HI-16u, 32u), "a range crossing either RF edge is refused");
+    {
+        smp_user_hdr_t *h;
+        uint32_t at = 3u;
+        slot_build(at, notes, lens, 4);
+        h = (smp_user_hdr_t *)((uint8_t *)host_slots + at*SMP_USER_SIZE);
+        h->data_len = SMP_SLOT_SIZE(at) - SMP_USER_DATA + 1u;
+        smp_user_scan(at);
+        check(!usr_nz[at], "oversized old USR4 is rejected rather than reading into settings");
+        memset(h, 0xFF, sizeof *h);
+    }
+
+    check(FM1_LOADER_RANGE_OK(0x92F00u, 256u) && FM1_LOADER_RANGE_OK(0x93000u, 256u) &&
+          !FM1_LOADER_RANGE_OK(0x92FFFu, 2u), "loader update operations must not cross application/record boundary");
+    check(!FM1_LOADER_RANGE_OK(FM1_RF_VM_LO-128u, 256u) && !FM1_LOADER_RANGE_OK(FM1_RF_VM_HI-128u, 256u)
+          && !FM1_LOADER_RANGE_OK(FM1_RF_VM_LO, 4096u), "loader cannot cross or write reserved RF sectors");
 
     TDRUM->p[P_E0] = (int16_t)DRUM_USR;                  /* USR1 */
     quiet();

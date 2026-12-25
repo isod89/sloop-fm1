@@ -30,7 +30,11 @@ CC="${CC:-cc} -O1 -Wall -Wno-unused-function"
 fail=0
 run() { echo "== $1"; shift; "$@" || fail=1; }
 
-[ -f build/felucca.fwsc ] || { echo "run ./build.sh first"; exit 1; }
+PACKAGE=${SLOOP_TEST_PACKAGE:-build/felucca.fwsc}
+if [ -z "${SLOOP_TEST_PACKAGE:-}" ] && [ ! -f "$PACKAGE" ]; then
+    PACKAGE=build/sloop-2.8.5-airpods-reconnect.fwsc
+fi
+[ -f "$PACKAGE" ] || { echo "build firmware first: $PACKAGE"; exit 1; }
 # the generated headers the FM6 engine needs (tools/build.py generate() makes them too; no Pillow needed)
 mkdir -p build/gen
 [ build/gen/felucca_tables.h -nt tools/gen_tables.py ] || python3 tools/gen_tables.py build/gen/felucca_tables.h
@@ -38,6 +42,12 @@ mkdir -p build/gen
 
 $CC -o "$OUT/storage_test" tests/storage_test.c
 run "flash storage (A/B, torn writes)" "$OUT/storage_test"
+$CC -O2 -w -o "$OUT/bt_connection" tests/bt_connection_test.c
+run "headphone pairing: NOR persistence, reconnect and clean speaker fallback" "$OUT/bt_connection"
+for b in 0 1; do
+    $CC -O2 -w -DFELUCCA_BT_AUDIO=$b -o "$OUT/bt_audio_route_$b" tests/bt_audio_route_test.c
+    run "audio route, speaker and USB (Bluetooth=$b)" "$OUT/bt_audio_route_$b"
+done
 
 $CC -o "$OUT/recovery_test" tests/recovery_test.c
 run "application USB recovery and boot-loop guard" "$OUT/recovery_test"
@@ -72,10 +82,20 @@ $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/drumkit_test" tests/drumkit_test.
 run "synthesised drum kits: every kit x sound bounded, audible, finite, levels, cost" "$OUT/drumkit_test" "$OUT/drum-kits.wav" "$OUT/drum-kits.txt"
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/userkit_test" tests/userkit_test.c -lm
 run "user drum kits (KIT USR1..USR3): a user slot's sounds on the drum lanes" "$OUT/userkit_test"
+$CC -O2 -w -DFELUCCA_BT_AUDIO=1 -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/userkit_bt_test" tests/userkit_test.c -lm
+run "Bluetooth flash map: protected RF and all four user slots" "$OUT/userkit_bt_test"
+for b in 0 1; do
+    $CC -O2 -w -DFELUCCA_BT_AUDIO=$b -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/editor_rf_test_$b" tests/editor_rf_test.c -lm
+    run "RF-safe editor (Bluetooth=$b): legacy export and every interrupted page" "$OUT/editor_rf_test_$b"
+done
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/dsyn_test" tests/dsyn_test.c -lm
 run "SYN1..SYN4 drum kits and the editor's DRUM SYNTH commands (v10)" "$OUT/dsyn_test"
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/font_test" tests/font_test.c
-run "the screen font at 1 bit a pixel: every glyph, the same pixels as 2.5" "$OUT/font_test"
+run "the packed screen font: every glyph, the same pixels as Terminus Bold" "$OUT/font_test"
+$CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/splash_test" tests/splash_test.c
+run "the packed splash: the same 45,120 RGB565 pixels" "$OUT/splash_test"
+$CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/icon_test" tests/icon_test.c
+run "the packed icon atlas: 86 original icons, pixel-identical" "$OUT/icon_test"
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/punch_test" tests/punch_test.c -lm
 run "punch-in FX: 27 effects (11 on the black keys), bounded, dry after release, FX-held keys" "$OUT/punch_test" "$OUT/punch-fx.wav"
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/fx251_test" tests/fx251_test.c -lm
@@ -83,6 +103,8 @@ run "after Felucca 1.4 / 1.5: INSERT, filter TYPE, ENV SYNC, LFO 2, drum mutes, 
 
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/ui_pages_test" tests/ui_pages_test.c -lm
 run "live UI: pages, layers (punch, steps, erase, roll, key, mix), holds, drums, REC, fuzz" "$OUT/ui_pages_test" "$OUT"
+$CC -O2 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/bt_ui_test" tests/bt_ui_test.c -lm
+run "Bluetooth audio UI: device list, selection, confirmation and navigation" "$OUT/bt_ui_test" "$OUT"
 # no divide by 0 (the FM-1 runs with the div0 trap off, hal/fm1_irq.h: a real one would give a wrong value
 # silently): the UI fuzz, the sequencer, the projects and a minute of random live use, with UBSan
 UBSAN="${CC_UB:-cc} -O1 -w -fsanitize=integer-divide-by-zero -fno-sanitize-recover=integer-divide-by-zero -Ibuild/gen -Ifirmware/src -Ifirmware/hal"
@@ -146,12 +168,14 @@ uac_in_app() { ${CC%% *} -E -Ibuild/gen -Ifirmware/hal -Ifirmware/src firmware/s
 run "USB audio input: built into the firmware (FELUCCA_UAC set before usb.c)" uac_in_app
 
 $CC -o "$OUT/ota_test" tests/ota_test.c
-run "M-UPGRADE entry" "$OUT/ota_test" build/felucca.fwsc
+run "M-UPGRADE entry" "$OUT/ota_test" "$PACKAGE"
 
 head -c 200000 build/felucca.bin > "$OUT/old_app.bin"
 python3 tools/fm1pkg_make.py "$OUT/old_app.bin" build/loader/ota.bin "$OUT/old.fwsc" >/dev/null
 $CC -o "$OUT/ldr_test" tests/ldr_test.c
-run "update loader: other app -> this build" "$OUT/ldr_test" "$OUT/old.fwsc" build/felucca.fwsc
+run "update loader: other app -> this build" "$OUT/ldr_test" "$OUT/old.fwsc" "$PACKAGE"
+$CC -DFELUCCA_BT_AUDIO=1 -o "$OUT/ldr_rf_test" tests/ldr_test.c
+run "update loader: radio calibration sectors preserved" "$OUT/ldr_rf_test" "$OUT/old.fwsc" "$PACKAGE"
 
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/hostsim" tests/hostsim.c -lm
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/scale_test" tests/scale_test.c -lm
@@ -197,7 +221,7 @@ run "the offline editor (one file, nothing next to it); the offline site (sw.js,
 
 if command -v node >/dev/null 2>&1; then
     run "web pages: editor protocol, samples, packages, update protocol" node web/test_web.mjs
-    rm -rf "$OUT/pwa-site" && python3 web/make_site.py build/felucca.fwsc 2.7 "$OUT/pwa-site" >/dev/null &&
+    rm -rf "$OUT/pwa-site" && python3 web/make_site.py "$PACKAGE" 2.7 "$OUT/pwa-site" >/dev/null &&
         run "the site without internet in Chromium (skipped without Playwright)" node tests/pwa_test.mjs "$OUT/pwa-site"
 else
     echo "== skip web tests (no node)"

@@ -32,12 +32,20 @@ static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 
 #if FELUCCA_UAC
     uac_tap(usb_full_now ? usb_out : out, n);           /* the USB audio input: the master output, or at full level */
 #endif
+#if FELUCCA_BT_AUDIO
+    /* UAC and the visualiser still see the original mix. Only the analog DAC
+     * mutes, and only after the stack has a running A2DP media stream. */
+    int wireless = sloop_bt_enabled() && bt_audio_feed(out, n);
+#endif
     for (i = 0; i < n; i++) {
         if (i & 1u)
         {
             scope_bufr[scope_w & (SCOPE_N - 1u)] = vis_tap[2u * i + 1u];   /* (fx.c: MASTER all the way up) */
             scope_buf[scope_w++ & (SCOPE_N - 1u)] = vis_tap[2u * i];
         }
+#if FELUCCA_BT_AUDIO
+        if (wireless) { out[2u*i] = out[2u*i + 1u] = 0; continue; }
+#endif
         out[2u * i] <<= OUT_SHIFT;
         out[2u * i + 1u] <<= OUT_SHIFT;
     }

@@ -11,7 +11,7 @@
 Each file becomes one zone: mono, 22050 Hz, IMA ADPCM (sampleio.py, the same encoder
 as the built-in sets and the web editor). ROOT is a MIDI note (default: from the file
 name, C4 = 60, else 60); without LO-HI the zones split the keyboard between their roots.
-A slot holds 80 KiB (about 7 s at 22050 Hz). Protocol: web/EDITOR_PROTOCOL.md, cmds 11..15.
+USR1–3 hold 80 KiB; RF-safe USR4 holds 72 KiB (old firmware: 80 KiB). Protocol: web/EDITOR_PROTOCOL.md, cmds 11..15.
 Needs mido (and a backend such as python-rtmidi) for the device commands.
 """
 import sys
@@ -108,20 +108,32 @@ def main():
             sys.exit("SLOT is 1, 2, 3 or 4 (USR4: SLOOP 2.4 and later)")
         slot = int(sys.argv[2]) - 1
     link = Link()
+    r = link.req(15, [])
+    n, i = r[0], 2
+    slots = []
+    for k in range(n):
+        nz = r[i]
+        j = r.index(0, i + 1)
+        slots.append("empty" if not nz else f"{nz} zones, {bytes(r[i + 1:j]).decode()}, {r[j + 1]} KiB")
+        i = j + 2
+    caps = r[i:i+n] if len(r) >= i+n else [r[1]] * n
+    legacy = len(r) > i+n and r[i+n] == 1
     if cmd == "info":
-        r = link.req(15, [])
-        n, i = r[0], 2
-        for k in range(n):
-            nz = r[i]
-            j = r.index(0, i + 1)
-            print(f"USR{k + 1}: {'empty' if not nz else f'{nz} zones, {bytes(r[i + 1:j]).decode()}, {r[j + 1]} KiB'}")
-            i = j + 2
+        for k, name in enumerate(slots):
+            print(f"USR{k+1}: {name}; {caps[k]} KiB capacity" + ("; legacy read-only" if k == 3 and legacy else ""))
         return
+    if slot >= n:
+        sys.exit("sample slot not available")
+    if slot == 3 and legacy:
+        sys.exit("Legacy USR4 is read-only. Save a backup from Projects and copy it to USR1–3 in the editor.")
+    if cmd == "load" and len(data) > caps[slot] * 1024 - sio.SLOT_DATA_OFF:
+        sys.exit(f"sample does not fit USR{slot+1}; no data was changed")
     if cmd == "erase":
         print("erase:", "ok" if link.req(14, [slot], 10)[1] == 0 else "FAILED")
         return
     print(f"USR{slot + 1} {sys.argv[3]}: {len(data)} B ADPCM, {hdr[6]} zones")
-    if link.req(11, [slot])[1]:
+    size = len(data)
+    if link.req(11, [slot, size & 127, (size >> 7) & 127, (size >> 14) & 127])[1]:
         sys.exit("begin failed")
     t0 = time.time()
     for off in range(0, len(data), 256):

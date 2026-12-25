@@ -13,6 +13,7 @@
 /* the flash: a RAM image, read where it is (the XIP window) */
 static uint8_t nor[0x100000] __attribute__((aligned(4096)));
 #define SMP_USER_XIP(k) ((const uint8_t *)nor + SMP_USER_OFF((uint32_t)(k)))
+#define SMP_LEGACY_XIP ((const uint8_t *)nor + FM1_RF_VM_LO)
 #define FM6_BANK_XIP(copy) ((const uint8_t *)nor + st_sector(OBJ_FM6BANK, copy) + ST_PAYLOAD_OFF)
 #define ST_XIP_PTR(off) ((const uint8_t *)nor + (off))
 /* (the user slots' zones are rebased onto SMP_DATA, eng_sample.c smp_user_scan: one 32-bit offset space, as the flash
@@ -59,6 +60,7 @@ static uint32_t scope_w;
 #include "../firmware/src/ui_menu.c"
 #include "../firmware/src/ui_input.c"
 /* ---- felucca.c's flash part, on the RAM image (as hal/fm1_flash.h: ranges, one page a program) */
+#include "../firmware/hal/fm1_flash_id.h"
 #define FL_DATA_LO 0x00097000u
 #define FL_DATA_HI 0x000E0000u
 #define FL_GLOB_LO 0x000FC000u
@@ -67,8 +69,8 @@ static uint32_t scope_w;
 #define FL_OTA_HI 0x000E5000u
 #define FL_FM6_LO 0x000E5000u
 #define FL_FM6_HI 0x000E7000u
-#define FL_USR4_LO 0x000E7000u
-#define FL_USR4_HI 0x000FB000u
+#define FL_USR4_LO FM1_RF_VM_HI
+#define FL_USR4_HI FM1_RF_SAMPLE_HI
 #define FL_IN(off, n, lo, hi) ((uint32_t)(off) >= (lo) && (uint32_t)(off) <= (hi) && (uint32_t)(n) <= (hi) - (uint32_t)(off))
 #define FL_STORE_OK(off, n) (FL_IN(off, n, FL_DATA_LO, FL_DATA_HI) || FL_IN(off, n, FL_GLOB_LO, FL_GLOB_HI) || \
                              FL_IN(off, n, FL_FM6_LO, FL_FM6_HI) || FL_IN(off, n, FL_USR4_LO, FL_USR4_HI))

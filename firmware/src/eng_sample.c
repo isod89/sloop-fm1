@@ -36,14 +36,17 @@ static uint32_t pow2_q16(int32_t d16)
 }
 
 /* ---- user sample slots (loaded from the web editor into flash, see web/EDITOR_PROTOCOL.md)
- * 4 slots of 80 KiB: 3 at flash 0xA0000.., USR4 at 0xE7000 (Felucca data regions), read through the plain XIP
+ * 4 slots: 3 of 80 KiB, at flash 0xA0000..; USR4 is separate (all builds reserve RF calibration), read through the plain XIP
  * window. Slot = header (magic, count, name, data length, CRC32) + up to 16 zones in the
  * smp_zone_t layout (off relative to the slot's data at +512) + IMA ADPCM data. */
 #include "../hal/fm1_xip.h"   /* relative: hostsim includes this file too */
 #define SMP_USER_SLOTS 4
 #define SMP_USER_BASE 0xA0000u                      /* USR1..USR3: 0xA0000..0xDBFFF */
-#define SMP_USER4_BASE 0xE7000u                     /* USR4 (2.4): the free flash after the FM6 bank, 0xE7000..0xFAFFF */
 #define SMP_USER_SIZE 0x14000u
+#include "../hal/fm1_rf_vm.h"
+#define SMP_USER4_BASE FM1_RF_VM_HI
+#define SMP_USER4_SIZE FM1_RF_SAMPLE_SIZE
+#define SMP_SLOT_SIZE(k) ((k) < 3u ? SMP_USER_SIZE : SMP_USER4_SIZE)
 #define SMP_USER_OFF(k) ((k) < 3u ? SMP_USER_BASE + (k) * SMP_USER_SIZE : SMP_USER4_BASE)
 #define SMP_USER_DATA 512u
 #define SMP_USER_MAGIC 0x504D5346u                  /* "FSMP" */
@@ -62,8 +65,19 @@ static const char *const SMP_ALL_NAMES[SMP_NALL] = {SMP_SET_NAMES_INIT, "USR1", 
 
 #ifndef SMP_USER_XIP                                /* host tests: a RAM image of the slots */
 #define SMP_USER_XIP(k) fm1_xip_ptr(SMP_USER_OFF((uint32_t)(k)))
+#define SMP_LEGACY_XIP fm1_xip_ptr(FM1_RF_VM_LO)
 #endif
-static const uint8_t *smp_user_xip(uint32_t k) { return SMP_USER_XIP(k); }
+#ifndef SMP_LEGACY_XIP
+#define SMP_LEGACY_XIP ((const uint8_t *)0)
+#endif
+/* The legacy layout overlaps factory RF storage and the new destination.
+ * Expose a complete, validated sample read-only; never move it in flash. */
+static uint8_t smp_legacy;
+static const uint8_t *smp_user_xip(uint32_t k)
+{
+    return k == 3u && smp_legacy ? SMP_LEGACY_XIP : SMP_USER_XIP(k);
+}
+static uint32_t st_crc32(const void *, uint32_t);
 #if FELUCCA_SLICE
 static void slc_user_scan(uint32_t k, int valid);   /* eng_slice.c: SLICE's slice table of the slot */
 #else
@@ -79,27 +93,47 @@ static int smp_zone_ok(const smp_zone_t *z, uint32_t data_len)
     return z->off <= data_len && z->n <= 2u * SMP_USER_SIZE && z->off + (z->n + 1u) / 2u <= data_len &&
            z->idx <= 88u && z->rate && z->rate <= 4u << 16 && z->ls <= z->le && z->le < z->n && z->lo <= z->hi;
 }
+static int smp_header_ok(const smp_user_hdr_t *h, uint32_t size)
+{
+    if (h->magic != SMP_USER_MAGIC || h->version != 1u || !h->nz || h->nz > 16u ||
+        !h->data_len || h->data_len > size - SMP_USER_DATA)
+        return 0;
+    for (uint32_t i = 0; i < h->nz; i++)
+        if (!smp_zone_ok(&h->zone[i], h->data_len))
+            return 0;
+    return 1;
+}
 static void smp_user_scan(uint32_t k)
 {
-    const smp_user_hdr_t *h = (const smp_user_hdr_t *)smp_user_xip(k);
-    static smp_zone_t zs[16];
+    const smp_user_hdr_t *h = (const smp_user_hdr_t *)SMP_USER_XIP(k);
     uint32_t i, base;
+    int valid = smp_header_ok(h, SMP_SLOT_SIZE(k));
     smp_user_gen++;
-    usr_nz[k] = 0;                                  /* (from here no new voice takes the slot) */
+    usr_nz[k] = 0;
     slc_user_scan(k, 0);
-    if (h->magic != SMP_USER_MAGIC || h->version != 1 || !h->nz || h->nz > 16u ||
-        h->data_len > SMP_USER_SIZE - SMP_USER_DATA)
+    if (k == 3u) {
+        smp_legacy = 0;
+        /* If an old object still overlaps the new destination, preserve it
+         * even if its audio contains a plausible new header. A short old
+         * object ending before EA000 cannot be damaged by the new slot. */
+        if (SMP_LEGACY_XIP) {
+            const smp_user_hdr_t *old = (const smp_user_hdr_t *)SMP_LEGACY_XIP;
+            if (smp_header_ok(old, SMP_USER_SIZE) &&
+                (!valid || SMP_USER_DATA + old->data_len > FM1_RF_VM_HI - FM1_RF_VM_LO) &&
+                st_crc32(SMP_LEGACY_XIP + SMP_USER_DATA, old->data_len) == old->crc) {
+                valid = smp_legacy = 1;
+                h = old;
+            }
+        }
+    }
+    if (!valid)
         return;
     base = (uint32_t)(uintptr_t)(smp_user_xip(k) + SMP_USER_DATA) - (uint32_t)(uintptr_t)SMP_DATA;
-    for (i = 0; i < h->nz; i++) {                   /* checked in a copy: a voice still playing the slot */
-        zs[i] = h->zone[i];                         /* never reads a zone that is not valid */
-        if (!smp_zone_ok(&zs[i], h->data_len))
-            return;                                 /* zone outside the data or malformed: slot unusable */
-        zs[i].off += base;
-    }
     fm1_irq_off();
-    for (i = 0; i < h->nz; i++)
-        usr_zone[k][i] = zs[i];
+    for (i = 0; i < h->nz; i++) {
+        usr_zone[k][i] = h->zone[i];
+        usr_zone[k][i].off += base;
+    }
     usr_nz[k] = h->nz;
     fm1_irq_on();
     slc_user_scan(k, 1);

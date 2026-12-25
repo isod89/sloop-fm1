@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* The screen font (gfx.c cv_text, tools/gen_font.py). SLOOP 2.6: Terminus Bold, in capitals only, stored at 1 bit a
- * pixel (5376 bytes instead of 21504). Checked: every character 32..255 draws exactly the BDF's pixels of its capital
+/* The screen font (gfx.c cv_text, tools/gen_font.py). SLOOP 2.6: Terminus Bold, in capitals only, stored losslessly with
+ * a dictionary of monochrome rows. Checked: every character 32..255 draws exactly the BDF's pixels of its capital
  * (assets/fonts/ter-u16b.bdf, read here); every glyph of FONT_S (1x, Latin-1) and FONT_L (2x) in several colours, at
  * several offsets (clipped at every edge of the canvas, and with a graph y offset), hashed, and the same through the
  * 4-bit format (anti-aliased fonts); the advance and bitmap widths (text_w: the layout of 2.5, unchanged); the data
@@ -70,8 +70,8 @@ static uint32_t capital(uint32_t c) { return (c >= 'a' && c <= 'z') || (c >= 0xE
 int main(int argc, char **argv)
 {
     uint32_t hs = render_all(&FONT_S, 255u), hl = render_all(&FONT_L, 95u), wsum = 0, c;
-    for (c = 0; c < 224u; c++) wsum = wsum * 31u + FONT_S.adv[c] * 7u + FONT_S.bw[c];
-    for (c = 0; c < 64u; c++) wsum = wsum * 31u + FONT_L.adv[c] * 7u + FONT_L.bw[c];
+    for (c = 0; c < 224u; c++) wsum = wsum * 31u + glyph_advance(&FONT_S, c) * 7u + glyph_width(&FONT_S, c);
+    for (c = 0; c < 64u; c++) wsum = wsum * 31u + glyph_advance(&FONT_L, c) * 7u + glyph_width(&FONT_L, c);
     if (argc > 1) {
         printf("%08x %08x %08x %u\n", hs, hl, wsum, (unsigned)sizeof FONT_S_DATA);
         return 0;
@@ -95,6 +95,16 @@ int main(int argc, char **argv)
             n++;
         }
         check(got && n == 191u && wrong == 0, "every character 32..255: the Terminus Bold pixels of its capital (ter-u16b.bdf)");
+        wrong = 0;
+        for (c = 32u; got && c < 256u; c++) {
+            uint32_t k = bdf_has[c] ? c : '?';
+            for (y = 0; y < 16u; y++)
+                for (x = 0; x < 12u; x++) {
+                    int on = x >= FONT_PAD && x < FONT_PAD + 8u && ((bdf[k][y] >> (7u - (x - FONT_PAD))) & 1u);
+                    wrong += glyph_on(&FONT_S, c - 32u, x, y) != on;
+                }
+        }
+        check(got && wrong == 0, "all 224 raw glyphs, including lowercase and controls: source BDF pixels unchanged");
         cv_begin(240, 16, 0); cv_text(0, 0, &FONT_S, "kick snare h\xfcgelton", 0xFFFFu); x = hash_cv(1u);
         cv_begin(240, 16, 0); cv_text(0, 0, &FONT_S, "KICK SNARE H\xdcGELTON", 0xFFFFu);
         check(x == hash_cv(1u) && text_w(&FONT_S, "kick") == text_w(&FONT_S, "KICK"), "lower case shows as capitals, in the same place");
@@ -108,11 +118,11 @@ int main(int argc, char **argv)
         felucca_font_t s4 = FONT_S, l4 = FONT_L;
         uint32_t g, n = 0, y, xx;
         for (g = 0; g < 224u; g++) {
-            uint32_t w = FONT_S.bw[g], bpr = (w + 1u) / 2u;
+            uint32_t w = glyph_width(&FONT_S, g), bpr = (w + 1u) / 2u;
             off4[g] = (uint16_t)n;
             for (y = 0; y < FONT_S.h; y++)
                 for (xx = 0; xx < w; xx++) {
-                    uint32_t i = y * w + xx, on = (FONT_S_DATA[FONT_S_OFF[g] + i / 8u] >> (7u - i % 8u)) & 1u;
+                    uint32_t on = glyph_on(&FONT_S, g, xx, y);
                     if (on)
                         d4[n + y * bpr + xx / 2u] |= (uint8_t)(xx & 1u ? 15u : 15u << 4);
                 }
@@ -122,7 +132,7 @@ int main(int argc, char **argv)
         check(n == 21504u && render_all(&s4, 255u) == FONT_S_HASH && render_all(&l4, 95u) == FONT_L_HASH,
               "the 4-bit format (anti-aliased fonts) still draws the same pixels");
     }
-    check(sizeof FONT_S_DATA == 5376u && FONT_S.bits == 1u, "the Terminus bitmaps at 1 bit a pixel: 5376 bytes (21504 at 4 bits)");
+    check(sizeof FONT_S_DATA == 1582u && FONT_S.bits == 2u, "the Terminus row runs: 1582 bytes (5376 at 1 bit a pixel)");
     printf("%s\n", bad ? "FONT TEST FAILED" : "font test passed");
     return bad;
 }

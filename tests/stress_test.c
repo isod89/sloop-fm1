@@ -35,15 +35,14 @@ static void font_ref_build(void)
 {
     uint32_t gi, o = 0;
     for (gi = 0; gi < 64u; gi++) {
-        uint32_t ws = FONT_S.bw[gi], wb = FONT_L.bw[gi], bs = (ws + 1u) / 2u, bb = (wb + 1u) / 2u, x, y;
-        const uint8_t *s = FONT_S.data + FONT_S.off[gi];
+        uint32_t ws = glyph_width(&FONT_S, gi), wb = glyph_width(&FONT_L, gi), bs = (ws + 1u) / 2u, bb = (wb + 1u) / 2u, x, y;
+        const uint8_t *s = glyph_data(&FONT_S, gi);
         big_off[gi] = (uint16_t)o;
         for (y = 0; y < 32u; y++)
             for (x = 0; x < wb; x++) {
                 uint32_t sx = x / 2u, v;
-                if (FONT_S.bits == 1u) {                  /* (2.6: S at 1 bit a pixel) */
-                    uint32_t i = (y / 2u) * ws + sx;
-                    v = (s[i >> 3] >> (7u - (i & 7u))) & 1u ? 15u : 0u;
+                if (FONT_S.bits != 0u) {                  /* monochrome source glyph */
+                    v = glyph_on(&FONT_S, gi, sx, y / 2u) ? 15u : 0u;
                 } else {
                     v = s[(y / 2u) * bs + sx / 2u];
                     v = (sx & 1u) ? (v & 15u) : (v >> 4);
@@ -56,6 +55,11 @@ static void font_ref_build(void)
     }
     FONT_L2X = FONT_L;
     FONT_L2X.sh = 0;
+    static uint8_t ref_adv[64], ref_bw[64];
+    for (gi = 0; gi < 64u; gi++)
+        ref_adv[gi] = (uint8_t)glyph_advance(&FONT_L, gi), ref_bw[gi] = (uint8_t)glyph_width(&FONT_L, gi);
+    FONT_L2X.adv = ref_adv;
+    FONT_L2X.bw = ref_bw;
     FONT_L2X.bits = 0;                                /* (the reference: 4-bit, stored at 2x) */
     FONT_L2X.off = big_off;
     FONT_L2X.data = big_data;

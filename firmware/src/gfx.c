@@ -18,11 +18,11 @@ typedef struct {               /* proportional, see tools/gen_font.py */
     uint8_t pad;               /* bitmap starts this many pixels left of the pen */
     uint8_t first, last;
     uint8_t sh;                /* 1: the bitmaps are another font's, drawn at 2x (L = S at 2x, no copy) */
-    const uint8_t *adv;        /* advance per glyph */
-    const uint8_t *bw;         /* bitmap width per glyph (starts FONT_PAD left of the pen) */
+    const uint8_t *adv;        /* advance per glyph (NULL: fixed 8px at 1x) */
+    const uint8_t *bw;         /* bitmap width per glyph (NULL: fixed 12px at 1x) */
     const uint16_t *off;       /* byte offset of each glyph */
     const uint8_t *data;
-    uint8_t bits;              /* SLOOP 2.6: 1 = 1 bit a pixel (a pixel font: glyph rows one after the other, high
+    uint8_t bits;              /* 2 = run-length-encoded 8x16 row dictionary; 1 = 1 bit a pixel (glyph rows, high
                                 * bit first, each glyph from a whole byte); 0 = 2 pixels a byte, alpha 0..15 */
 } felucca_font_t;
 #include "felucca_font.h"
@@ -261,6 +261,40 @@ static uint32_t glyph(const felucca_font_t *f, uint32_t ch)
     return ch - f->first;
 }
 
+static inline uint32_t glyph_advance(const felucca_font_t *f, uint32_t gi)
+{
+    return f->adv ? f->adv[gi] : 8u << f->sh;
+}
+static inline uint32_t glyph_width(const felucca_font_t *f, uint32_t gi)
+{
+    return f->bw ? f->bw[gi] : 12u << f->sh;
+}
+static inline const uint8_t *glyph_data(const felucca_font_t *f, uint32_t gi)
+{
+    return f->data + f->off[gi];
+}
+
+/* Locate a source row in the compact glyph (host parity tests only). */
+static uint8_t glyph_row(const felucca_font_t *f, const uint8_t *gd, uint32_t y)
+{
+    for (;;) {
+        uint32_t token = *gd++, count = (token >> 6) + 1u;
+        if (y < count)
+            return f->data[token & 63u];
+        y -= count;
+    }
+}
+
+/* Read a source pixel from either monochrome representation (also used by host parity tests). */
+static int glyph_on(const felucca_font_t *f, uint32_t gi, uint32_t x, uint32_t y)
+{
+    const uint8_t *gd = glyph_data(f, gi);
+    if (f->bits == 2u)
+        return x >= 2u && x < 10u && ((glyph_row(f, gd, y) >> (9u - x)) & 1u);
+    uint32_t i = y * (glyph_width(f, gi) >> f->sh) + x;
+    return (gd[i >> 3] >> (7u - (i & 7u))) & 1u;
+}
+
 /* text, alpha-blended onto the background with colour c; returns the end x */
 static int32_t cv_text(int32_t x, int32_t y, const felucca_font_t *f, const char *s, uint16_t c)
 {
@@ -271,8 +305,30 @@ static int32_t cv_text(int32_t x, int32_t y, const felucca_font_t *f, const char
     for (; *s; s++) {
         uint32_t gi = glyph(f, (uint8_t)*s), gx, gy, w, bpr;
         const uint8_t *gd;
-        w = f->bw[gi];
-        gd = f->data + f->off[gi];
+        w = glyph_width(f, gi);
+        gd = glyph_data(f, gi);
+        if (f->bits == 2u) {                           /* native 8x16 rows, with implicit blank margins */
+            uint32_t scale = 1u << f->sh, row = 0, left = 0;
+            for (gy = 0; gy < 16u; gy++) {
+                uint32_t dy, dx;
+                if (!left) {
+                    uint32_t token = *gd++;
+                    row = f->data[token & 63u];
+                    left = (token >> 6) + 1u;
+                }
+                left--;
+                if (!row)
+                    continue;
+                for (gx = 0; gx < 8u; gx++)
+                    if (row & (0x80u >> gx))
+                        for (dy = 0; dy < scale; dy++)
+                            for (dx = 0; dx < scale; dx++)
+                                cv_pset(x + (int32_t)(gx * scale + dx),
+                                        y + (int32_t)(gy * scale + dy), ramp[15]);
+            }
+            x += glyph_advance(f, gi);
+            continue;
+        }
         if (f->bits == 1u) {                           /* on / off pixels: full colour where a bit is set */
             uint32_t sw = w >> f->sh;
             for (gy = 0; gy < f->h; gy++)
@@ -281,7 +337,7 @@ static int32_t cv_text(int32_t x, int32_t y, const felucca_font_t *f, const char
                     if ((gd[i >> 3] >> (7u - (i & 7u))) & 1u)
                         cv_pset(x - f->pad + (int32_t)gx, y + (int32_t)gy, ramp[15]);
                 }
-            x += f->adv[gi];
+            x += glyph_advance(f, gi);
             continue;
         }
         bpr = ((w >> f->sh) + 1u) / 2u;
@@ -292,7 +348,7 @@ static int32_t cv_text(int32_t x, int32_t y, const felucca_font_t *f, const char
                 if (v)
                     cv_pset(x - f->pad + (int32_t)gx, y + (int32_t)gy, ramp[v]);
             }
-        x += f->adv[gi];
+        x += glyph_advance(f, gi);
     }
     return x;
 }
@@ -301,7 +357,7 @@ static int32_t text_w(const felucca_font_t *f, const char *s)
 {
     int32_t w = 0;
     for (; *s; s++)
-        w += f->adv[glyph(f, (uint8_t)*s)];
+        w += glyph_advance(f, glyph(f, (uint8_t)*s));
     return w;
 }
 

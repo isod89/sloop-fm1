@@ -1429,7 +1429,13 @@ const parse = {
   [CMD.SMP_INFO](a) {
     const r = new Reader(a);
     const o = { nslots: r.b(), slotKiB: r.b(), slots: [] };
-    for (let i = 0; i < o.nslots; i++) o.slots.push({ zones: r.b(), name: r.s(), kib: r.b() });
+    for (let i = 0; i < o.nslots; i++) o.slots.push({ zones: r.b(), name: r.s(), kib: r.b(), capacityKiB: o.slotKiB });
+    if (r.i < a.length) {
+      for (const slot of o.slots) slot.capacityKiB = r.b();
+    }
+    o.legacy = r.i < a.length && r.b() === 1;
+    if (!o.slotKiB || o.slots.some((slot) => slot.capacityKiB < o.slotKiB || slot.capacityKiB > SMP.SLOT_SIZE / 1024))
+      throw new Error("invalid sample slot capacity");
     return o;
   },
   [CMD.UP_LIST](a) {
@@ -1591,7 +1597,10 @@ const req = {
   preset: (e, p) => [CMD.PRESET, [e & 0x7F, p & 0x7F]],
   project: (op, slot) => { if (![0, 1, 2].includes(op)) throw new Error("bad PROJECT op"); return [CMD.PROJECT, [op, slot & 3]]; },   /* 0 load, 1 save, 2 query */
   names: (e) => [CMD.NAMES, [e & 0x7F]],
-  smpBegin: (s) => [CMD.SMP_BEGIN, [s & 0x7F]],
+  smpBegin: (s, len) => {
+    if (!Number.isInteger(len) || len < 1 || len > 0x1FFFFF) throw new Error("bad sample data length");
+    return [CMD.SMP_BEGIN, [s & 0x7F, len & 0x7F, (len >> 7) & 0x7F, (len >> 14) & 0x7F]];
+  },
   smpWrite: (s, off, bytes) => [CMD.SMP_WRITE, [s & 0x7F, off & 0x7F, (off >> 7) & 0x7F, (off >> 14) & 0x7F, ...pack7(bytes)]],
   smpEnd: (s, hdr) => [CMD.SMP_END, [s & 0x7F, ...pack7(hdr)]],
   smpErase: (s) => [CMD.SMP_ERASE, [s & 0x7F]],
@@ -1814,6 +1823,11 @@ function fmtValue(d, v) {
    byte for byte: web/test_web.mjs compares them. */
 const SMP = { SLOT_SIZE: 0x14000, DATA_OFF: 512, RATE: 22050, HDR_LEN: 32 + 16 * 28, MAX_ZONES: 16 };
 SMP.MAX_DATA = SMP.SLOT_SIZE - SMP.DATA_OFF;
+/* Missing information may be used for an offline draft, never for an upload. */
+const sampleSlotBytes = (info, k) => info && info.slots[k] ? info.slots[k].capacityKiB * 1024 : 0;
+const sampleCapacity = (info, k) => Math.max(0, sampleSlotBytes(info, k) - SMP.DATA_OFF);
+const sampleCapacityLabel = (info) => (info.slots.every((slot) => slot.capacityKiB === info.slotKiB)
+  ? `${info.nslots} × ${info.slotKiB}` : info.slots.map((slot) => slot.capacityKiB).join(" / ")) + " KiB";
 
 /* groups of up to 7 bytes, each preceded by their top bits */
 function pack7(b) {
@@ -2017,7 +2031,7 @@ const LOOP = {
 };
 
 /* zones: [{s: Int16Array (22050 Hz), root, lo?, hi?, loop?, ls?, le?}] -> {hdr (480 B), data, zones} (sampleio.user_slot) */
-function buildSlot(name, zonesIn) {
+function buildSlot(name, zonesIn, maxData = SMP.MAX_DATA) {
   const zones = [], parts = [];
   let len = 0;
   for (const z of zonesIn) {
@@ -2031,7 +2045,7 @@ function buildSlot(name, zonesIn) {
   const data = new Uint8Array(len);
   let o = 0;
   for (const p of parts) { data.set(p, o); o += p.length; }
-  if (len > SMP.MAX_DATA) throw new Error(`too long: ${len} B (max ${SMP.MAX_DATA} B)`);
+  if (len > maxData) throw new Error(`too long: ${len} B (max ${maxData} B)`);
   if (!zones.length || zones.length > SMP.MAX_ZONES) throw new Error("1..16 files per slot");
   zones.sort((a, b) => a.root - b.root);
   zones.forEach((z, j) => {
@@ -2466,6 +2480,49 @@ const bkFwAtLeast = (v, want) => {
   for (let i = 0; i < 3; i++) if (a[i] !== want[i]) return a[i] > want[i];
   return true;
 };
+/* A legacy object can be recovered losslessly into another sample slot.
+   Validate all header/data fields before erasing any destination. */
+function checkedSampleBackup(d, cap, k) {
+  if (!cap || d.length > cap) throw new BackupError("bkCapacity", `USR${k + 1}: ${d.length} B / ${cap} B`);
+  if (!d.length) return;
+  const bad = () => { throw new BackupError("bkBad", `USR${k + 1}: sample header/data`); };
+  if (d.length <= SMP.DATA_OFF) bad();
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength), len = d.length - SMP.DATA_OFF, nz = d[6];
+  if (v.getUint32(0, true) !== 0x504D5346 || v.getUint16(4, true) !== 1 || !nz || nz > 16 ||
+      v.getUint32(16, true) !== len || crc32(d.subarray(SMP.DATA_OFF)) !== v.getUint32(20, true)) bad();
+  for (let i = 0; i < nz; i++) {
+    const at = 32 + i * 28, off = v.getUint32(at, true), n = v.getUint32(at + 4, true),
+      ls = v.getUint32(at + 8, true), le = v.getUint32(at + 12, true), rate = v.getUint32(at + 16, true);
+    if (off > len || n > SMP.SLOT_SIZE * 2 || off + Math.ceil(n / 2) > len ||
+        d[at + 24] > 88 || !rate || rate > 4 * 65536 || ls > le || le >= n || d[at + 25] > d[at + 26]) bad();
+  }
+}
+async function writeSampleBackup(rq, k, d, progress = () => {}) {
+  if (!d.length) {
+    const e = parse[CMD.SMP_ERASE](await rq(req.smpErase(k), { timeout: 2500, retries: 0 }));
+    if (e.rc) throw new BackupError("bkWrite", `erase USR${k + 1} rc ${e.rc}`);
+    return;
+  }
+  const data = d.subarray(SMP.DATA_OFF);
+  let r = parse[CMD.SMP_BEGIN](await rq(req.smpBegin(k, data.length), { timeout: 1000, retries: 0 }));
+  if (r.rc) throw new BackupError("bkWrite", `USR${k + 1} begin rc ${r.rc}`);
+  for (let off = 0; off < data.length; off += 256) {
+    const w = parse[CMD.SMP_WRITE](await rq(req.smpWrite(k, SMP.DATA_OFF + off, data.subarray(off, off + 256)), { timeout: 1000, retries: 1 }));
+    if (w.rc) throw new BackupError("bkWrite", `USR${k + 1} write rc ${w.rc}`);
+    progress(Math.min(256, data.length - off));
+  }
+  r = parse[CMD.SMP_END](await rq(req.smpEnd(k, d.subarray(0, SMP.HDR_LEN)), { timeout: 2000, retries: 0 }));
+  if (r.rc) throw new BackupError("bkWrite", `USR${k + 1} end rc ${r.rc}`);
+}
+async function copyUSR4Backup(rq, file, k, progress = () => {}) {
+  if (!Number.isInteger(k) || k < 0 || k > 2) throw new BackupError("bkLegacy", "USR1–3");
+  const d = backupObjects(file).get(35);
+  if (!d?.length) throw new BackupError("bkBad", "USR4 is empty");
+  const si = parse[CMD.SMP_INFO](await rq(req.smpInfo()));
+  checkedSampleBackup(d, sampleSlotBytes(si, k), k);
+  let done = 0;
+  await writeSampleBackup(rq, k, d, (n) => { done += n; progress(done, d.length - SMP.DATA_OFF); });
+}
 async function backupRestore(rq, file, progress = () => {}) {
   const m = backupObjects(file);
   /* (2.6) projects newer than the device reads (a 2.6 backup into 2.5): stop before anything is written (it stopped at
@@ -2473,6 +2530,21 @@ async function backupRestore(rq, file, progress = () => {}) {
   const info = parse[CMD.INFO](await rq(req.info(), { timeout: 1000, retries: 2 }));
   const newest = Math.max(0, ...[0, 2, 3, 4, 5].filter((id) => m.has(id)).map((id) => bkProjFormat(m.get(id))));
   if (newest > bkDevFormat(info)) throw new BackupError("bkNewer", `${file.firmware || "?"} > ${info.version}`);
+  const samples = BK.SAMPLES.filter((id) => m.has(id));
+  if (samples.length) {
+    const si = parse[CMD.SMP_INFO](await rq(req.smpInfo(), { timeout: 1000, retries: 2 }));
+    if (si.legacy && m.has(35)) {
+      const L = parse[CMD.BK_LIST](await rq(req.bkList(), { timeout: 5000, retries: 0 }));
+      const old = L.items.find((i) => i.id === 35), d = m.get(35);
+      if (L.rc || !old || old.len !== d.length || old.crc !== crc32(d))
+        throw new BackupError("bkLegacy", "USR4");
+      /* The exact read-only object is already present. Restore the rest. */
+      m.delete(35);
+    }
+    for (const id of samples) {
+      if (m.has(id)) checkedSampleBackup(m.get(id), sampleSlotBytes(si, id - 32), id - 32);
+    }
+  }
   /* (2.6) a backup of a 2.6 FM-1 without object 10 had the MIDI settings at their defaults (nothing learned, channels
      1 2 3, drums 10, OTHER SEL, BEND 2): restored as such, not left as the device has them now */
   if (!m.has(10) && bkFwAtLeast(file.firmware, [2, 5, 1])) {
@@ -2502,23 +2574,7 @@ async function backupRestore(rq, file, progress = () => {}) {
   }
   for (const id of BK.SAMPLES) {
     if (!m.has(id)) continue;
-    const d = m.get(id), k = id - 32;
-    if (!d.length) {
-      const e = parse[CMD.SMP_ERASE](await rq(req.smpErase(k), { timeout: 2500, retries: 0 }));
-      if (e.rc) throw new BackupError("bkWrite", `erase USR${k + 1} rc ${e.rc}`);
-      continue;
-    }
-    let r = parse[CMD.SMP_BEGIN](await rq(req.smpBegin(k), { timeout: 1000, retries: 0 }));
-    if (r.rc) throw new BackupError("bkWrite", `USR${k + 1} begin rc ${r.rc}`);
-    const data = d.subarray(SMP.DATA_OFF);
-    for (let off = 0; off < data.length; off += 256) {
-      const w = parse[CMD.SMP_WRITE](await rq(req.smpWrite(k, SMP.DATA_OFF + off, data.subarray(off, off + 256)), { timeout: 1000, retries: 1 }));
-      if (w.rc) throw new BackupError("bkWrite", `USR${k + 1} write rc ${w.rc}`);
-      done += Math.min(256, data.length - off);
-      progress(done, total);
-    }
-    r = parse[CMD.SMP_END](await rq(req.smpEnd(k, d.subarray(0, SMP.HDR_LEN)), { timeout: 2000, retries: 0 }));
-    if (r.rc) throw new BackupError("bkWrite", `USR${k + 1} end rc ${r.rc}`);
+    await writeSampleBackup(rq, id - 32, m.get(id), (n) => { done += n; progress(done, total); });
   }
   return true;
 }
@@ -3150,7 +3206,7 @@ function makeMockDevice(opt = {}) {
     tracks: [0, 1, 2, 3].map(newTrack), sel: 0, rec: 0, solo: 0,
     g: GP.map((d) => d.def),
     slots: [null, null, null, null],
-    smp: [0, 1, 2, 3].map(() => ({ flash: new Uint8Array(SMP.SLOT_SIZE).fill(0xFF), zones: 0, name: "", len: 0, next: SMP.DATA_OFF })),   /* USR1..4 (2.4: USR4) */
+    smp: (opt.sampleSlots || Array(4).fill(SMP.SLOT_SIZE / 1024)).map((cap) => ({ flash: new Uint8Array(cap * 1024).fill(0xFF), zones: 0, name: "", len: 0, next: SMP.DATA_OFF })),   /* USR1..4 (2.4: USR4) */
     bank: new Array(opt.slots || 32).fill(null),     /* user presets: {engine, name, p, pattern} */
     fm6bank: new Array(FM6_BANK).fill(null),         /* the FM6 patch bank (fm6_bank.c): packed records */
     settings: mockSettings(),                       /* v6: the settings object (2.5: a PER3 with a song order) */
@@ -3500,6 +3556,15 @@ function makeMockDevice(opt = {}) {
       case CMD.SMP_BEGIN: case CMD.SMP_ERASE: {
         if (a.length < 1 || a[0] >= st.smp.length) return null;
         const u = st.smp[a[0]];
+        if (u.legacy) { b(a[0]); b(7); break; }
+        /* Legacy ignores the extra BEGIN bytes. RF-safe firmware rejects an
+           unsafe USR4 upload before erasing the existing header sector. */
+        if (cmd === CMD.SMP_BEGIN && opt.sampleSlots && a[0] === 3) {
+          const len = a.length === 4 ? (a[1] | a[2] << 7 | a[3] << 14) : 0;
+          if (!len || len > u.flash.length - SMP.DATA_OFF) {
+            b(a[0]); b(1); break;
+          }
+        }
         if (cmd === CMD.SMP_ERASE) u.flash.fill(0xFF); else u.flash.fill(0xFF, 0, 4096);
         u.zones = 0; u.name = ""; u.len = 0; u.next = SMP.DATA_OFF;
         b(a[0]); b(0);
@@ -3509,7 +3574,7 @@ function makeMockDevice(opt = {}) {
         if (a.length < 5 || a[0] >= st.smp.length) return null;
         const u = st.smp[a[0]], off = a[1] | (a[2] << 7) | (a[3] << 14), dat = unpack7(a.slice(4));
         let rc = 0;
-        if (off < SMP.DATA_OFF || (off & 0xFF) || !dat.length || off + dat.length > SMP.SLOT_SIZE || dat.length > 256) rc = 1;
+        if (off < SMP.DATA_OFF || (off & 0xFF) || !dat.length || off + dat.length > u.flash.length || dat.length > 256) rc = 1;
         else {
           if (!(off & 0xFFF)) u.flash.fill(0xFF, off, off + 4096);
           u.flash.set(dat, off);
@@ -3526,7 +3591,7 @@ function makeMockDevice(opt = {}) {
         else if (!hd[6] || hd[6] > 16) rc = 5;
         else {
           const len = dv.getUint32(16, true);
-          if (len > SMP.MAX_DATA) rc = 1;
+          if (len > u.flash.length - SMP.DATA_OFF) rc = 1;
           else if (crc32(u.flash.subarray(SMP.DATA_OFF, SMP.DATA_OFF + len)) !== dv.getUint32(20, true)) rc = 3;
           else {
             u.flash.set(hd, 0);
@@ -3548,7 +3613,7 @@ function makeMockDevice(opt = {}) {
           ...(v10 && st.ml && !mlDefault(st.ml) ? [[10, st.ml.slice()]] : []),   /* MIDI LEARN (2.6): only when not the
                                                                                     * default (editor.c, project.c midi_part_default) */
           ...(v11 && st.theme ? [[11, st.theme.slice()]] : []),   /* your theme (2.7): only when there is one */
-          ...st.smp.map((_, k) => [32 + k, st.smp[k].zones ? st.smp[k].flash.slice(0, SMP.DATA_OFF + st.smp[k].len) : new Uint8Array(0)])]);
+          ...st.smp.map((_, k) => [32 + k, st.smp[k].legacy || (st.smp[k].zones ? st.smp[k].flash.slice(0, SMP.DATA_OFF + st.smp[k].len) : new Uint8Array(0))])]);
         st.bkPut = null;
         b(0); b(st.bkSnap.size);
         for (const [id, d] of st.bkSnap) { b(id); out.push(...u35enc(d.length), ...u35enc(crc32(d))); }
@@ -3681,8 +3746,12 @@ function makeMockDevice(opt = {}) {
         break;
       }
       case CMD.SMP_INFO:
-        b(st.smp.length); b(SMP.SLOT_SIZE / 1024);
+        b(st.smp.length); b(Math.min(...st.smp.map((u) => u.flash.length / 1024)));
         st.smp.forEach((u) => { b(u.zones); s(u.zones ? u.name : ""); b(u.zones ? Math.ceil(u.len / 1024) : 0); });
+        if (opt.sampleSlots) {
+          st.smp.forEach((u) => b(u.flash.length / 1024));
+          b(st.smp[3]?.legacy ? 1 : 0);
+        }
         break;
       case CMD.LIVE: {                              /* v12: firmware editor_live.c */
         if (a.length < 1 || !v5 || mockProto < 12) return null;
@@ -3961,8 +4030,9 @@ const kitBytes = (pads) => pads.reduce((a, p) => a + (p ? (kitLen(p) + 1) >> 1 :
 function kitFit(pads, room = SMP.MAX_DATA, bins = 1) {
   if (bins > 1) {
     let changed = false;
-    for (const p of pads) if (p && ((kitLen(p) + 1) >> 1) > room) { p.len = room * 2 - 1; changed = true; }
-    for (let r = room * 2; !kitSplit(pads, room) && r > 64; r = Math.floor(r * 0.98)) { kitFit(pads, r); changed = true; }
+    const rooms = Array.isArray(room) ? room : [room, room], max = Math.max(...rooms);
+    for (const p of pads) if (p && ((kitLen(p) + 1) >> 1) > max) { p.len = max * 2 - 1; changed = true; }
+    for (let r = rooms[0] + rooms[1]; !kitSplit(pads, rooms) && r > 64; r = Math.floor(r * 0.98)) { kitFit(pads, r); changed = true; }
     return changed;
   }
   const use = pads.map((p, l) => (p ? { l, n: kitLen(p) } : null)).filter(Boolean);
@@ -3973,14 +4043,14 @@ function kitFit(pads, room = SMP.MAX_DATA, bins = 1) {
   for (const u of use) if (u.n > lo) pads[u.l].len = lo;   /* (len counts the samples after the tune) */
   return true;
 }
-/* KIT USR3+4: the pads shared out over two slots of `room` bytes each, every pad whole in one (the biggest first,
-   each into the emptier slot that takes it): [lanes of USR3, lanes of USR4], or null when they do not fit */
+/* KIT USR3+4: split whole pads into slots with equal or individual capacities (largest pad first,
+   slot with more free bytes preferred): [lanes of USR3, lanes of USR4], or null when they do not fit. */
 function kitSplit(pads, room = SMP.MAX_DATA) {
   const items = pads.map((p, l) => (p ? { l, b: (kitLen(p) + 1) >> 1 } : null)).filter(Boolean).sort((a, b) => b.b - a.b || a.l - b.l);
-  const bins = [[], []], used = [0, 0];
+  const rooms = Array.isArray(room) ? room : [room, room], bins = [[], []], used = [0, 0];
   for (const it of items) {
-    const order = used[0] <= used[1] ? [0, 1] : [1, 0];
-    const k = order.find((j) => used[j] + it.b <= room);
+    const order = rooms[0] - used[0] >= rooms[1] - used[1] ? [0, 1] : [1, 0];
+    const k = order.find((j) => used[j] + it.b <= rooms[j]);
     if (k == null) return null;
     bins[k].push(it.l);
     used[k] += it.b;
@@ -4777,6 +4847,10 @@ const TEXT = {
     bkRestoring: "復元中 ", bkRestored: "復元しました", bkConfirm: "FM-1 の今の内容をすべてこのバックアップで置き換えます。続けますか？",
     bkBad: "SLOOP のバックアップファイルではないか、壊れています: ", bkStop: "FM-1 の再生を止めてから、もう一度復元してください。",
     bkStale: "本体の内容が途中で変わりました。もう一度バックアップしてください: ", bkRead: "読み取りエラー: ", bkWrite: "書き込みエラー: ", bkRc4: "フラッシュがありません",
+    bkCapacity: "サンプルが本体のスロットに収まりません（何も変更していません）: ",
+    bkLegacy: "以前のUSR4は読み取り専用です。バックアップを保存し、USR1〜3へコピーできます。 ",
+    smpLegacy: "以前のUSR4は読み取り専用です。プロジェクトでバックアップを保存してから、USR1〜3にコピーできます。",
+    smpRecover: "バックアップのUSR4をコピー",
     bkNewer: "新しい SLOOP のバックアップです。先に FM-1 をアップデートしてから復元してください（何も変更していません）: ",
     system: "システム", firmware: "ファームウェア", sync: "同期", tracksN: "トラック", stepsN: "ステップ数", enginesL: "エンジン",
     smpSlots: "サンプルスロット", userBank: "ユーザープリセット", none: "なし",
@@ -5114,6 +5188,10 @@ const TEXT = {
     bkRestoring: "Restoring ", bkRestored: "Restored", bkConfirm: "Replace everything on the FM-1 with this backup?",
     bkBad: "Not a SLOOP backup, or damaged: ", bkStop: "Stop the FM-1 (PLAY), then restore again.",
     bkStale: "The FM-1 changed during the backup; back up again: ", bkRead: "Read error: ", bkWrite: "Write error: ", bkRc4: "No flash",
+    bkCapacity: "A sample does not fit this device. Nothing was changed: ",
+    bkLegacy: "Legacy USR4 is read-only. Save a backup and copy it to USR1–3. ",
+    smpLegacy: "Legacy USR4 is read-only. Save a backup in Projects, then copy it to USR1–3.",
+    smpRecover: "Copy USR4 from backup",
     bkNewer: "This backup comes from a newer SLOOP: update the FM-1 first, then restore. Nothing was changed: ",
     system: "System", firmware: "Firmware", sync: "Sync", tracksN: "Tracks", stepsN: "Steps", enginesL: "Engines",
     smpSlots: "Sample slots", userBank: "User presets", none: "none",
@@ -6189,7 +6267,7 @@ function renderSysinfo() {
   const rows = [
     ["firmware", i.version], ["sync", t(dev.watch ? "live" : "polling")], ["enginesL", i.engines.join(", ")],
     ["tracksN", i.ntrk ? String(i.ntrk) : "1"], ["stepsN", String(i.nstep)],
-    ["smpSlots", dev.smp ? `${dev.smp.nslots} × ${dev.smp.slotKiB} KiB` : t("none")],
+    ["smpSlots", dev.smp ? sampleCapacityLabel(dev.smp) : t("none")],
     ["userBank", dev.bank ? String(dev.bank.total) : t("none")],
   ];
   box.replaceChildren(...rows.map(([k, v]) => el("tr", {}, el("th", { text: t(k) }), el("td", { text: v }))));
@@ -7687,6 +7765,7 @@ function splitKeys(files) {
   return out;
 }
 
+const draftCapacity = (k) => dev && dev.smp ? sampleCapacity(dev.smp, k) : SMP.MAX_DATA;
 const draftBytes = (d) => d.files.reduce((a, f) => a + ((f.s.length + 1) >> 1), 0);
 
 async function decodeFile(f) {
@@ -7808,6 +7887,23 @@ function renderSamples() {
       return b;
     }));
     u.erase = el("button", { class: "warn", ic: "symbol_trash", onclick: () => smpErase(P.slot) });
+    u.recoverFile = el("input", { type: "file", accept: ".json,application/json", hidden: true });
+    u.recover = el("button", { onclick: () => u.recoverFile.click() }, t("smpRecover"));
+    u.recoverFile.addEventListener("change", async () => {
+      const f = u.recoverFile.files[0], k = P.slot; u.recoverFile.value = "";
+      if (!f || !dev || k >= 3 || !confirm(t("confirmUpload").replace("{n}", k + 1))) return;
+      busy++; smpBusy = true; renderSamples();
+      try {
+        const arc = JSON.parse(await f.text());
+        u.prog.hidden = false; u.prog.value = 0;
+        await copyUSR4Backup(rq, arc, k, (n, total) => { u.prog.value = n / total; });
+        sayK("smpDone", String(k + 1));
+      } catch (e) { bkReport(e); }
+      finally {
+        try { if (dev) await smpInfo(); } catch (e) {}
+        u.prog.hidden = true; smpBusy = false; busy--; renderSamples(); renderKits();
+      }
+    });
     u.slotNote = el("p", { class: "destnote" });
     /* 2: files or CHOP */
     u.modes = el("div", { class: "seg modes", role: "tablist" }, ...[["files", "smpModeFiles"], ["chop", "smpModeChop"]].map(([m, k]) =>
@@ -7858,7 +7954,7 @@ function renderSamples() {
     box.replaceChildren(el("div", { class: "card" },
       el("h2", { ic: "symbol_waves" }, t("samples")),
       el("p", { class: "dim", text: t("smpIntro") }),
-      step(1, t("smpStep1"), u.slots, el("div", { class: "bar" }, u.erase), u.slotNote),
+      step(1, t("smpStep1"), u.slots, el("div", { class: "bar" }, u.erase, u.recover, u.recoverFile), u.slotNote),
       step(2, t("smpStep2"), u.modes, u.modeHelp, u.filesPane, u.chopPane),
       step(3, t("smpStep3"), el("div", { class: "bar" }, el("span", { class: "dim", text: t("smpName") }), u.name, u.send, u.prog),
         el("div", { class: "bar" }, el("span", { class: "dim", text: t("smpPlayOn") }), u.play), u.where)));
@@ -7871,24 +7967,28 @@ function renderSamples() {
     b.classList.toggle("full", !!x.zones);
     b.querySelector(".now").textContent = x.zones ? `${x.name || "—"} · ${x.zones} ${t("zones")}` : t("empty");
     const pg = b.querySelector("progress");
-    pg.max = dev.smp.slotKiB; pg.value = x.kib;
-    b.querySelector(".cap").textContent = `${x.kib} / ${dev.smp.slotKiB} KiB` + (k === 3 ? " · 2.4" : "");
+    pg.max = x.capacityKiB; pg.value = x.kib;
+    b.querySelector(".cap").textContent = `${x.kib} / ${x.capacityKiB} KiB` + (k === 3 ? " · 2.4" : "");
   }
   const cur = dev.smp.slots[P.slot];
   setLabel(u.erase, t("smpEraseSlot").replace("{n}", P.slot + 1));
-  u.erase.disabled = smpBusy || !cur.zones;
+  u.erase.disabled = smpBusy || !cur.zones || (P.slot === 3 && dev.smp.legacy);
+  u.recover.hidden = P.slot === 3;
+  u.recover.disabled = smpBusy;
   u.slotNote.textContent = (cur.zones ? t("smpReplaces").replace("{n}", P.slot + 1).replace("{x}", cur.name || "—") : t("smpSlotFree").replace("{n}", P.slot + 1))
     + (n >= 4 && P.slot >= 2 ? " " + t("smpKitHint") : "");
+  if (P.slot === 3 && dev.smp.legacy) u.slotNote.textContent = t("smpLegacy");
   /* 2 */
   for (const b of u.modes.children) b.setAttribute("aria-selected", b.dataset.m === P.mode ? "true" : "false");
   u.filesPane.hidden = P.mode !== "files";
   u.chopPane.hidden = P.mode !== "chop";
   u.modeHelp.replaceChildren(...t(P.mode === "files" ? "smpFilesHelp" : "smpChopHelp").split("\n").map((x) => el("p", { text: x })));
-  const d = P.draft, keys = splitKeys(d.files), bytes = draftBytes(d);
-  u.meter.value = Math.min(bytes, SMP.MAX_DATA);
-  u.meterBox.classList.toggle("over", bytes > SMP.MAX_DATA);
-  u.meterTxt.textContent = (bytes > SMP.MAX_DATA ? t("smpTooBig") + " · " : "") +
-    t("kitUsed").replace("{s}", (d.files.reduce((a, f) => a + f.s.length, 0) / SMP.RATE).toFixed(1)).replace("{t}", (SMP.MAX_DATA * 2 / SMP.RATE).toFixed(1));
+  const d = P.draft, keys = splitKeys(d.files), bytes = draftBytes(d), cap = draftCapacity(P.slot);
+  u.meter.max = cap;
+  u.meter.value = Math.min(bytes, cap);
+  u.meterBox.classList.toggle("over", bytes > cap);
+  u.meterTxt.textContent = (bytes > cap ? t("smpTooBig") + " · " : "") +
+    t("kitUsed").replace("{s}", (d.files.reduce((a, f) => a + f.s.length, 0) / SMP.RATE).toFixed(1)).replace("{t}", (cap * 2 / SMP.RATE).toFixed(1));
   u.keymap.hidden = u.list.hidden = !d.files.length;
   u.match.disabled = d.files.length < 2;
   u.list.replaceChildren(...(d.files.length ? [el("div", { class: "frow fhead" }, el("span"), el("span", { text: t("file") }), el("span", { text: t("smpNote") }),
@@ -7960,9 +8060,9 @@ function smpButtons() {
   const P = smpPage, k = P.slot, x = dev.smp.slots[k];
   setLabel(u.send, t("smpSendTo").replace("{n}", k + 1));
   let ready;
-  if (P.mode === "files") ready = P.draft.files.length && draftBytes(P.draft) <= SMP.MAX_DATA && P.draft.name;
-  else { const U = chopUsed(), over = U.use.reduce((a, q) => a + ((q.end - q.start + 1) >> 1), 0) > SMP.MAX_DATA; ready = CH.x && U.use.length && !over && CH.name; }
-  u.send.disabled = smpBusy || !ready;
+  if (P.mode === "files") ready = P.draft.files.length && draftBytes(P.draft) <= draftCapacity(k) && P.draft.name;
+  else { const U = chopUsed(), over = U.use.reduce((a, q) => a + ((q.end - q.start + 1) >> 1), 0) > draftCapacity(k); ready = CH.x && U.use.length && !over && CH.name; }
+  u.send.disabled = smpBusy || !ready || (k === 3 && dev.smp.legacy);
   for (const b of u.play.children) b.disabled = smpBusy || !x.zones || !hasTracks();
   u.where.textContent = t("smpWhere").replace(/\{n\}/g, k + 1);
 }
@@ -7995,7 +8095,7 @@ const kitDraft = { name: "", slot: 4, pads: Array(16).fill(null), sel: -1 };   /
 const KIT_PAIR = 4;
 const kitSlots = (d = kitDraft.slot) => (d === KIT_PAIR ? [2, 3] : [d]);
 const kitDest = (d = kitDraft.slot) => (d === KIT_PAIR ? "USR3+4" : `USR${d + 1}`);
-const kitRoom = () => SMP.MAX_DATA - 64;                 /* (a slot, less a margin: kitLen may undercount a sample) */
+const kitRoom = () => { const rooms = kitSlots().map((k) => Math.max(1, draftCapacity(k) - 64)); return rooms.length > 1 ? rooms : rooms[0]; };                 /* (a slot, less a margin: kitLen may undercount a sample) */
 const kitHas4 = () => !!dev && !!dev.smp && dev.smp.nslots >= 4;
 const KEY_OF_LANE = ["F3", "G3", "A3", "B3", "C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5", "D5", "E5", "F5", "G5"];
 let kitUi = null, kitAudio = null, kitSrc = null;
@@ -8180,7 +8280,7 @@ function kitPadUpdate(l) {
 function kitMeter() {
   const u = kitUi;
   if (!u) return;
-  const n = kitSlots().length, cap = SMP.MAX_DATA * n, bytes = kitBytes(kitDraft.pads), secs = kitDraft.pads.reduce((a, p) => a + (p ? kitLen(p) : 0), 0) / SMP.RATE;
+  const n = kitSlots().length, cap = kitSlots().reduce((a, k) => a + draftCapacity(k), 0), bytes = kitBytes(kitDraft.pads), secs = kitDraft.pads.reduce((a, p) => a + (p ? kitLen(p) : 0), 0) / SMP.RATE;
   const over = n > 1 ? !kitSplit(kitDraft.pads, kitRoom()) : bytes > kitRoom();
   u.meter.max = cap;
   u.meter.value = Math.min(bytes, cap);
@@ -8203,7 +8303,8 @@ function kitButtons() {
   const ok = !!dev && !!dev.smp, any = kitDraft.pads.some(Boolean), pair = kitDraft.slot === KIT_PAIR;
   const over = pair ? !kitSplit(kitDraft.pads, kitRoom()) : kitBytes(kitDraft.pads) > kitRoom();
   setLabel(u.send, t("kitSend").replace("{x}", kitDest()));
-  u.send.disabled = !ok || smpBusy || !any || over || !kitDraft.name || (!kitHas4() && kitDraft.slot >= 3);
+  u.send.disabled = !ok || smpBusy || !any || over || !kitDraft.name || (!kitHas4() && kitDraft.slot >= 3)
+    || (dev?.smp?.legacy && kitSlots().includes(3));
   const sl = kitSlots().map((k) => ok && dev.smp.slots[k]);
   u.use.disabled = !ok || smpBusy || !sl.some((x) => x && x.zones) || !hasTracks();
   u.use.title = dev && dev.kitNames && kitIndexOf(kitDraft.slot) < 0 ? t("kitNoKit") : "";
@@ -8221,9 +8322,19 @@ function kitMatch() {
    nothing old plays on a lane the kit leaves empty */
 async function kitSend() {
   const d = kitDraft.slot, ks = kitSlots(d);
+  if (dev?.smp?.legacy && ks.includes(3)) { sayK("bkLegacy", "USR4"); return; }
   if (!kitDraft.pads.some(Boolean)) { sayK("kitNone"); return; }
   const parts = ks.length > 1 ? kitSplit(kitDraft.pads, kitRoom()) : [kitDraft.pads.map((p, l) => (p ? l : -1)).filter((l) => l >= 0)];
   if (!parts) { sayK("kitOver"); return; }
+  const built = [];
+  try {
+    for (let j = 0; j < ks.length; j++) {
+      const cap = sampleCapacity(dev && dev.smp, ks[j]);
+      if (!cap) throw new Error("sample slot unavailable");
+      const files = kitZones(kitDraft.pads.map((p, l) => parts[j].includes(l) ? p : null));
+      built.push(files.length ? buildSampleUpload({ name: kitDraft.name || "KIT", files }, cap) : null);
+    }
+  } catch (e) { sayK("smpFail", e.message); return; }
   if (!confirm(t("kitConfirm").replace("{x}", ks.map((k) => `USR${k + 1}`).join(" + ")))) return;
   let done = true;
   for (let j = 0; j < ks.length && done; j++) {
@@ -8234,8 +8345,7 @@ async function kitSend() {
       catch (e) { done = false; report(e); } finally { busy--; }
       continue;
     }
-    const sub = kitDraft.pads.map((p, l) => (parts[j].includes(l) ? p : null));
-    done = await smpUpload(k, kitProg(), false, { name: kitDraft.name || "KIT", files: kitZones(sub) });
+    done = await smpUpload(k, kitProg(), false, null, built[j]);
   }
   if (kitProg()) kitProg().hidden = true;
   renderKits();
@@ -8262,10 +8372,16 @@ function kitZip() {
 
 async function smpInfo() { dev.smp = parse[CMD.SMP_INFO](await rq(req.smpInfo())); }
 
-async function smpUpload(k, prog, ask = true, d = smpDraft[k]) {   /* (d: the DRUM KIT page's own, not the Samples draft) */
+const buildSampleUpload = (d, cap) => buildSlot(d.name, d.files.map((f) => ({ s: withGain(f.s, f.gain), root: f.root, lo: f.lo, hi: f.hi,
+    loop: f.loop || 0, ls: f.ls, le: f.le })), cap);
+async function smpUpload(k, prog, ask = true, d = smpDraft[k], prebuilt = null) {
   let built, done = false;
-  try { built = buildSlot(d.name, d.files.map((f) => ({ s: withGain(f.s, f.gain), root: f.root, lo: f.lo, hi: f.hi,
-    loop: f.loop || 0, ls: f.ls, le: f.le }))); }
+  try {
+    const cap = sampleCapacity(dev && dev.smp, k);
+    if (!cap) throw new Error("sample slot unavailable");
+    built = prebuilt || buildSampleUpload(d, cap);
+    if (built.data.length > cap) throw new Error(`USR${k + 1}: ${built.data.length} B / ${cap} B`);
+  }
   catch (e) { sayK("smpFail", e.message); return false; }
   if (ask && !confirm(t("confirmUpload").replace("{n}", k + 1))) return false;
   const { hdr, data } = built;
@@ -8278,7 +8394,7 @@ async function smpUpload(k, prog, ask = true, d = smpDraft[k]) {   /* (d: the DR
   prog.hidden = false;
   try {
     const t0 = performance.now();
-    let r = parse[CMD.SMP_BEGIN](await rq(req.smpBegin(k), { timeout: 1000, retries: 0 }));
+    let r = parse[CMD.SMP_BEGIN](await rq(req.smpBegin(k, data.length), { timeout: 1000, retries: 0 }));
     if (r.rc) throw new Error("begin rc " + r.rc);
     for (let off = 0; off < data.length; off += 256) {
       const a = SMP.DATA_OFF + off;
@@ -8360,7 +8476,7 @@ function chopSetLen(i, len) {                        /* the length of chop i in 
   chopRender();
 }
 function chopFitAll() {                              /* shorten the longest kept chops so they all fit the slot */
-  const { use } = chopUsed(), L = chopFit(use, SMP.MAX_DATA * 2 - use.length);   /* (an odd chop takes half a byte more) */
+  const { use } = chopUsed(), L = chopFit(use, draftCapacity(smpPage.slot) * 2 - use.length);   /* (an odd chop takes half a byte more) */
   if (!isFinite(L)) return;
   for (const c of use) if (c.end - c.start > L) chopOpt(c.i).len = L;
   sayK("chopFitted", chSecs(L));
@@ -8690,16 +8806,17 @@ function chopUI() {
 function chopRender() {
   const u = CH.ui;
   if (!u) return;
-  const U = chopUsed(), { all, use, n } = U, room = SMP.MAX_DATA * 2, over = use.reduce((a, q) => a + ((q.end - q.start + 1) >> 1), 0) > SMP.MAX_DATA;
+  const U = chopUsed(), { all, use, n } = U, room = draftCapacity(smpPage.slot) * 2, bytes = use.reduce((a, q) => a + ((q.end - q.start + 1) >> 1), 0), over = bytes > room / 2;
   const kept = all.filter((c) => !c.off).length;
   u.info.textContent = CH.x ? `${CH.name} · ${chSecs(CH.x.length)} · ${all.length} ${t("chopChops")}` +
     (kept < all.length ? ` (${kept} ${t("chopKept")})` : "") : t("chopHelp");
+  u.meter.max = room;
   u.meter.value = Math.min(room, n);
   u.room.textContent = `${chSecs(n)} / ${chSecs(room)}` + (over ? " " + t("chopTooLong") + " " + t("chopOverHint") : "") +
     (CH.mode === 0 && kept > CHOP.MAX ? " " + t("chopTooMany") : "");
   u.room.className = over ? "bad" : "dim";
   u.fit.disabled = !over;
-  u.send.forEach((b, k) => { b.disabled = !use.length || over || smpBusy || !dev || !dev.smp || k >= dev.smp.nslots; });
+  u.send.forEach((b, k) => { b.disabled = !use.length || smpBusy || !dev || !dev.smp || bytes > sampleCapacity(dev.smp, k) || k >= dev.smp.nslots; });
   u.list.replaceChildren(...all.map((c, i) => {      /* a chip per chop: the box keeps it, the rest listens */
     const box = el("input", { type: "checkbox", title: t("chopKeep"), onclick: (e) => { e.stopPropagation(); chopKeep(i, box.checked); } });
     box.checked = !c.off;
