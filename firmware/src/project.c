@@ -765,7 +765,13 @@ typedef struct {
                                                     * so 2.2 still reads its part (st_load cuts at its size) */
 } persist_t;
 _Static_assert(sizeof(side_rec_t) == 80u && sizeof(side_rec_t) <= ST_SIDE_MAX, "the side record: theme, favourites");
-static side_rec_t side_out;
+#if FELUCCA_BT_AUDIO
+typedef struct { side_rec_t user; struct sloop_pairing bt; } settings_side_t;
+_Static_assert(sizeof(settings_side_t) <= ST_SIDE_MAX, "pairing must fit beside the old side record");
+#else
+typedef struct { side_rec_t user; } settings_side_t;
+#endif
+static settings_side_t side_out;
 #define PERSIST_SIZE_V22 __builtin_offsetof(persist_t, lights)   /* the settings as 2.2 wrote them (no lights) */
 _Static_assert(sizeof(persist_t) == PERSIST_SIZE_V22 + 4u, "lights: the last word, no padding before it");
 #if FELUCCA_ARRANGER
@@ -828,9 +834,13 @@ UI_SMALL static void persist_boot(void)                    /* before settings_in
 #endif
             persist_saved = p;
             {   /* 2.7: the theme and the favourites, in the side record of the same copy (gfx.c, storage.c st_side) */
-                side_rec_t r;
-                if (st_side_load(OBJ_SETTINGS, &r, sizeof r) == 0)
-                    side_take(&r);
+                settings_side_t r;
+                if (st_side_load(OBJ_SETTINGS, &r, sizeof r) == 0) {
+                    side_take(&r.user);
+#if FELUCCA_BT_AUDIO
+                    sloop_bt_load(&r.bt);
+#endif
+                }
             }
         } else if (n == (int)(8u + sizeof(panel_t)) && p.magic == 0x50455231u) {   /* "PER1": palette, panel */
             const uint32_t *w = (const uint32_t *)&p;
@@ -954,13 +964,19 @@ UI_SMALL static int settings_write(const persist_t *p)
     midi_part_fill(mp);
     /* the third part only when it is not the default: without, the object is exactly 2.5's (2.5 reads it whole, SYN
      * kits included; with it, it takes the object for one without them). 2.7: the theme in the side record */
-    side_fill(&side_out);
+    side_fill(&side_out.user);
+#if FELUCCA_BT_AUDIO
+    sloop_bt_store(&side_out.bt);
+#endif
     st_side = &side_out;
     st_side_len = sizeof side_out;
     rc = st_save3(OBJ_SETTINGS, p, sizeof *p, &dsu, sizeof dsu, mp, midi_part_default(mp) ? 0u : sizeof mp);
     st_side = 0;
     if (rc)
         return -1;
+#if FELUCCA_BT_AUDIO
+    bta.key_new = 0;
+#endif
     dsu_dirty = 0;
     fav_dirty = 0;
     memcpy(midi_saved, mp, sizeof midi_saved);
@@ -1012,7 +1028,11 @@ UI_SMALL static void settings_save(void)
     {
         uint8_t mp[MIDI_PART];
         midi_part_fill(mp);
-        if (!memcmp(&p, &persist_saved, sizeof p) && !memcmp(mp, midi_saved, sizeof mp) && !fav_dirty)
+        if (!memcmp(&p, &persist_saved, sizeof p) && !memcmp(mp, midi_saved, sizeof mp) && !fav_dirty
+#if FELUCCA_BT_AUDIO
+            && !bta.key_new
+#endif
+            )
             return;                                /* unchanged: no erase cycle */
     }
     if (settings_write(&p) == 0)

@@ -1,5 +1,7 @@
 # Building SLOOP
 
+For the optional Bluetooth-headphone test profile see [Bluetooth output](docs/BLUETOOTH.md).
+
 The build makes three files in `build/`:
 
 | File | What |

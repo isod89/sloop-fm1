@@ -14,4 +14,8 @@ static union {
     uint8_t st[4096 - 256];                  /* ST_PAYLOAD_MAX (storage.c) */
     int16_t vis[2][512];                     /* VIS_FFT (ui_vis.c): left, right */
     int16_t snap[512];                       /* SCOPE_N (ui_draw.c) */
-} main_scratch __attribute__((aligned(4)));
+} main_scratch __attribute__((aligned(4)))
+#if FELUCCA_BT_AUDIO && defined(__PI32V2__)
+    __attribute__((section(".lowram")))       /* main-loop scratch, never DMA: leave headroom for the radio in normal SRAM */
+#endif
+    ;

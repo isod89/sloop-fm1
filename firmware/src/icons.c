@@ -8,6 +8,9 @@
 #ifndef FELUCCA_ICONS
 #define FELUCCA_ICONS (FELUCCA_ICONS_N > 0)   /* on when the atlas has icons */
 #endif
+#ifndef ICON_ROW_PACKED
+#define ICON_ROW_PACKED 0
+#endif
 #if FELUCCA_ICONS && FELUCCA_ICONS_N == 0
 #error "FELUCCA_ICONS=1 but felucca_icons.h has no icons (assets/icons.png missing?)"
 #endif
@@ -143,13 +146,26 @@ UI_SMALL static void cv_icon(int32_t x, int32_t y, uint32_t id, uint16_t c)
         return;
     for (a = 0; a < 4u; a++)
         ramp[a] = rgb565_over(c, a, 3u);               /* (2.7: onto the background; on black as before) */
+#if !ICON_ROW_PACKED
     p = ICON_DATA[id];
-    for (j = 0; j < ICON_CELL; j++)
+#endif
+    for (j = 0; j < ICON_CELL; j++) {
+#if ICON_ROW_PACKED
+        p = ICON_ROW_DATA[ICON_ROW_INDEX[id][j]];
+        if (!(p[0] | p[1] | p[2]))
+            continue;
+#endif
         for (i = 0; i < ICON_CELL; i++) {
-            uint32_t k = j * ICON_CELL + i, v = (p[k >> 2] >> (6u - 2u * (k & 3u))) & 3u;
+#if ICON_ROW_PACKED
+            uint32_t k = i;
+#else
+            uint32_t k = j * ICON_CELL + i;
+#endif
+            uint32_t v = (p[k >> 2] >> (6u - 2u * (k & 3u))) & 3u;
             if (v)
                 cv_pset(x + (int32_t)i, y + (int32_t)j, ramp[v]);
         }
+    }
 }
 #else
 UI_SMALL static uint32_t icon_for_label(const char *l) { (void)l; return ICON_NONE; }

@@ -57,6 +57,9 @@
 #define FELUCCA_ARRANGER 1
 #include "arranger.c"
 #include "seq.c"
+#if FELUCCA_BT_AUDIO
+#include "sloop_bt.h"
+#endif
 #include "audio.c"
 #include "cpu1.c"           /* the second core: boot, self-test, state (ABOUT, console) */
 #include "panel.c"
@@ -197,6 +200,10 @@ static void ota_commit(const uint8_t *parm)
 #endif
 #if FELUCCA_OTA
 #include "recovery.c"        /* early, polled USB updater; no synth or settings */
+#endif
+#if FELUCCA_BT_AUDIO
+#include "sloop_bt_stack.c"
+#include "sloop_bt.c"
 #endif
 #include "splash.c"          /* SLOOP boot logo (build/gen/sloop_logo.h) */
 #include "main.c"

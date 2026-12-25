@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* SLOOP boot splash: the logo (tools/gen_logo.py -> sloop_logo.h: 16 colours, RLE runs of
- * (run - 1) << 4 | colour), drawn into the canvas in bands of at most 120 rows. */
+ * (run - 1) << 4 | colour), LZSS packed with a 256-byte history, drawn into
+ * the canvas in bands of at most 120 rows. */
 #ifndef UI_SMALL                 /* (2.7) compiled for size: not the audio path (gfx.c UI_SMALL); the host tests: nothing */
 #define UI_SMALL
 #endif
@@ -37,10 +38,28 @@ UI_SMALL static void sloop_logo_draw(uint32_t y0)
     uint32_t r0;
     for (r0 = 0; r0 < SLOOP_SPLASH_H; r0 += 120u) {
         uint32_t rows = SLOOP_SPLASH_H - r0 > 120u ? 120u : SLOOP_SPLASH_H - r0;
-        uint32_t lo = r0 * SLOOP_SPLASH_W, hi = (r0 + rows) * SLOOP_SPLASH_W, pos = 0, i;
+        uint32_t lo = r0 * SLOOP_SPLASH_W, hi = (r0 + rows) * SLOOP_SPLASH_W, pos = 0;
+        uint32_t i = 0, w = 0, distance = 0, left = 0, mask = 0, flags = 0;
+        uint8_t history[256];                         /* only previously decoded bytes are read */
         cv_begin(SLOOP_SPLASH_W, rows, C_BLACK);
-        for (i = 0; i < sizeof SLOOP_SPLASH_RLE && pos < hi; i++) {
-            uint32_t run = (SLOOP_SPLASH_RLE[i] >> 4) + 1u, c = SLOOP_SPLASH_RLE[i] & 15u, p;
+        while (pos < hi && (left || i < sizeof SLOOP_SPLASH_PACKED)) {
+            uint8_t b;
+            if (!left) {
+                if (!mask)
+                    flags = SLOOP_SPLASH_PACKED[i++], mask = 1;
+                if (flags & mask) {
+                    distance = (uint32_t)SLOOP_SPLASH_PACKED[i++] + 1u;
+                    left = (uint32_t)SLOOP_SPLASH_PACKED[i++] + 3u;
+                }
+                mask = (mask << 1) & 255u;
+            }
+            if (left) {
+                b = history[(w - distance) & 255u], left--;
+            } else {
+                b = SLOOP_SPLASH_PACKED[i++];
+            }
+            history[w++ & 255u] = b;
+            uint32_t run = (b >> 4) + 1u, c = b & 15u, p;
             if (c && pos + run > lo)
                 for (p = pos < lo ? lo : pos; p < pos + run && p < hi; p++)
                     cv_px[p - lo] = swap16(SLOOP_SPLASH_PAL[c]);

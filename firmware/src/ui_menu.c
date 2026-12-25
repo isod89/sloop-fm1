@@ -11,15 +11,37 @@ enum { MI_COLOR, MI_ZOOM, MI_ACCEL, MI_LIGHTS, MI_KEYS, MI_NOTES, MI_LOWCUT, MI_
 #if FELUCCA_CDC
        MI_SERIAL,
 #endif
-       MI_RATE, MI_FRESO, MI_ADV, MI_DPREV, MI_CPU1, MI_PANEL, MI_LCLEAR, MI_ABOUT, MI_COUNT };
+       MI_RATE, MI_FRESO, MI_ADV, MI_DPREV, MI_CPU1, MI_PANEL, MI_LCLEAR, MI_ABOUT,
+#if FELUCCA_BT_AUDIO
+       MI_BT,
+#endif
+       MI_COUNT };
 static const char *const MI_NAME[MI_COUNT] = {"COLOR", "ZOOM", "KNOB ACCEL", "LIGHTS", "KEYS", "NOTES", "SPEAKER LOWCUT", "USB AUDIO",
 #if FELUCCA_CDC
                                               "USB SERIAL",
 #endif
-                                              "USB RATE", "FILTER RESO", "STEP ADVANCE", "DRUM PREVIEW", "2ND CORE", "HARDWARE CALIBRATION", "MIDI LEARN CLEAR", "ABOUT"};
-enum { MS_SCREEN, MS_LIGHTS, MS_AUDIO, MS_SEQ, MS_SYSTEM, MS_COUNT };   /* (2.7.1: SEQ) */
-static const char *const MS_NAME[MS_COUNT] = {"SCREEN", "LIGHTS", "AUDIO", "SEQ", "SYSTEM"};   /* (AUDIO: and USB) */
-static const uint8_t MS_FIRST[MS_COUNT + 1] = {MI_COLOR, MI_LIGHTS, MI_LOWCUT, MI_ADV, MI_CPU1, MI_COUNT};   /* rows of each */
+                                              "USB RATE", "FILTER RESO", "STEP ADVANCE", "DRUM PREVIEW", "2ND CORE", "HARDWARE CALIBRATION", "MIDI LEARN CLEAR", "ABOUT",
+#if FELUCCA_BT_AUDIO
+                                              "BT AUDIO",
+#endif
+                                              };
+enum { MS_SCREEN, MS_LIGHTS, MS_AUDIO, MS_SEQ, MS_SYSTEM,
+#if FELUCCA_BT_AUDIO
+       MS_BT,
+#endif
+       MS_COUNT };   /* (2.7.1: SEQ) */
+static const char *const MS_NAME[MS_COUNT] = {"SCREEN", "LIGHTS", "AUDIO", "SEQ",
+#if FELUCCA_BT_AUDIO
+                                             "SYS", "BT",
+#else
+                                             "SYSTEM",
+#endif
+                                             };   /* (AUDIO: and USB) */
+static const uint8_t MS_FIRST[MS_COUNT + 1] = {MI_COLOR, MI_LIGHTS, MI_LOWCUT, MI_ADV, MI_CPU1,
+#if FELUCCA_BT_AUDIO
+                                              MI_BT,
+#endif
+                                              MI_COUNT};   /* rows of each */
 
 UI_SMALL static int mi_cpu1_have(void)                      /* the second core is running (cpu1.c; the host tests have no cpu1.c) */
 {
@@ -105,8 +127,18 @@ UI_SMALL static const char *mi_value(uint32_t i, uint16_t *c)
     }
 }
 
+#if FELUCCA_BT_AUDIO
+#include "ui_bt.c"
+#endif
+
 UI_SMALL static void draw_menu(void)
 {
+#if FELUCCA_BT_AUDIO
+    if (ui.menu == 3) {
+        draw_bt_menu();
+        return;
+    }
+#endif
     uint32_t i, pass, sec = mi_sec(ui.menu_sel % MI_COUNT);
     uint32_t sig = ui.menu * 7u + ui.menu_sel * 131u + settings.palette * 1009u + settings.lowcut * 7919u +
                    settings.zoom * 104729u + lights_lvl * 1299709u + lights_keys * 15485863u + ml_count() * 2654435u +
@@ -121,7 +153,11 @@ UI_SMALL static void draw_menu(void)
     cv_text(4, 1, &FONT_S, ui.menu == 2 ? "ABOUT" : "MENU", C_HI);
     if (ui.menu != 2) {                             /* the section and its number, as a page's "ENV DEST 2/2" */
         char t[16];
+#if FELUCCA_BT_AUDIO
+        str_cpy(t, sec == MS_SYSTEM ? "SYSTEM" : sec == MS_BT ? "BT AUDIO" : MS_NAME[sec], sizeof t);
+#else
         str_cpy(t, MS_NAME[sec], sizeof t);
+#endif
         str_cpy(t + str_len(t), " ", 2);
         fmt_int(t + str_len(t), (int32_t)sec + 1);
         str_cpy(t + str_len(t), "/", 2);
@@ -220,6 +256,10 @@ UI_SMALL static void enc_drop(void)                             /* knob turns no
 
 UI_SMALL static void menu_close(void)
 {
+#if FELUCCA_BT_AUDIO
+    if (ui.menu == 3)
+        sloop_bt_close();
+#endif
     if (song.playing || transport_req)
         settings_later = 1;                            /* (a flash write stops the audio: once stopped) */
     else
@@ -319,6 +359,15 @@ UI_SMALL static void mi_set(uint32_t i, int32_t s)
             ui.force = 1;
         }
         break;
+#if FELUCCA_BT_AUDIO
+    case MI_BT:
+        if (!s) {
+            ui.menu = 3;
+            bt_menu_open();
+            ui.force = 1;
+        }
+        break;
+#endif
     case MI_ABOUT:
         if (!s) {
             ui.menu = 2;
@@ -336,6 +385,13 @@ UI_SMALL static void menu_input(uint32_t pressed)
     int32_t s;
     uint32_t k, ok = (pressed >> panel.btn[B_OCTUP]) & 1u, back = (pressed >> panel.btn[B_OCTDN]) & 1u;
     uint32_t sel = ui.menu_sel % MI_COUNT, sec = mi_sec(sel), n = MS_FIRST[sec + 1u] - MS_FIRST[sec];
+#if FELUCCA_BT_AUDIO
+    if (ui.menu == 3) {
+        bt_menu_input(pressed);
+        enc_drop();
+        return;
+    }
+#endif
     if (back) {
         if (ui.menu == 2)
             ui.menu = 1, ui.force = 1;
