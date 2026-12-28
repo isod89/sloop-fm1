@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPOOL simulator</title>
+<style>
+:root { --body:#d9d4c7; --edge:#b9b3a3; --ink:#23211d; --soft:#6b665a; --page:#efece4; --card:#faf8f3; --on:#ff5a1f; --k1:#3b7de0; --k2:#2f9e58; --k3:#c79a12; --k4:#de6a1c; }
+@media (prefers-color-scheme: dark) { :root { --page:#191815; --card:#24221e; --ink:#ece8dd; --soft:#a49e90; --body:#38352e; --edge:#4c483f; } }
+* { box-sizing:border-box }
+body { margin:0; background:var(--page); color:var(--ink); font:15px/1.45 -apple-system, system-ui, sans-serif; }
+main { max-width:980px; margin:0 auto; padding:16px; }
+.bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:12px; }
+.bar h1 { font-size:17px; margin:0 auto 0 0; }
+button, select { font:inherit; color:inherit; }
+.bar button, .bar select, #note button { background:var(--card); border:1px solid var(--edge); border-radius:8px; padding:6px 12px; cursor:pointer; }
+#sound.off { background:var(--on); border-color:var(--on); color:#fff; font-weight:600; }
+button:focus-visible, select:focus-visible, .knob:focus-visible { outline:3px solid var(--k1); outline-offset:2px; }
+#unit { background:var(--body); border:1px solid var(--edge); border-radius:18px; padding:18px; user-select:none; -webkit-user-select:none; }
+.top { display:grid; grid-template-columns:minmax(150px,1fr) 300px minmax(150px,1fr); gap:18px; align-items:center; }
+#lcd { width:300px; height:300px; background:#000; border-radius:8px; image-rendering:pixelated; display:block; }
+.knobs { display:grid; grid-template-columns:1fr 1fr; gap:14px 8px; }
+.row4 { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; max-width:440px; margin:14px auto 0; }
+.k { text-align:center; font-size:11px; letter-spacing:.04em; }
+.knob { width:58px; height:58px; border-radius:50%; margin:0 auto 4px; background:#2b2926; border:4px solid var(--c,#57534a); position:relative; cursor:ns-resize; touch-action:none; }
+.knob i { position:absolute; left:50%; top:3px; width:4px; height:17px; margin-left:-2px; background:#fff; border-radius:2px; transform-origin:2px 22px; }
+.pm { display:flex; justify-content:center; gap:4px; margin-top:3px; }
+.pm button { width:28px; height:24px; padding:0; border:1px solid var(--edge); background:var(--card); border-radius:6px; cursor:pointer; line-height:1; }
+.btns { display:grid; grid-template-columns:repeat(6,1fr); gap:8px; margin:16px 0 0; }
+.b { background:#2b2926; color:#f4f1e8; border:1px solid #14130f; border-radius:8px; height:42px; font-size:12px; font-weight:600; letter-spacing:.04em; cursor:pointer; touch-action:none; position:relative; }
+.b small, .key small { font-weight:400; opacity:.62; margin-left:5px; }
+.b::before { content:""; position:absolute; left:8px; top:8px; width:7px; height:7px; border-radius:50%; background:#5a564c; }
+.b.bg::before { background:#7d5c49 } .b.dim::before { background:#b06a45 } .b.lit::before { background:var(--on); box-shadow:0 0 8px var(--on) }
+.b.down { transform:translateY(1px); background:#4a463e } .b.held { outline:3px solid var(--on); }
+.oct { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:16px }
+#keys { position:relative; height:150px; margin-top:16px; }
+.key { position:absolute; top:0; border:1px solid #14130f; border-radius:0 0 6px 6px; cursor:pointer; touch-action:none; padding:0; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; font-size:11px; padding-bottom:6px; }
+.key.w { background:#fbfaf6; color:#3b382f; height:150px; width:6.25%; } .key.bk { background:#24221e; color:#e8e4d8; height:90px; width:4%; z-index:2; }
+.key small { margin:0 }
+.key.lit { box-shadow:inset 0 -9px 0 var(--on) } .key.dim { box-shadow:inset 0 -6px 0 #e3a88a } .key.down { filter:brightness(.78) }
+#note { background:var(--card); border:1px solid var(--edge); border-radius:12px; padding:12px 16px; margin-top:14px; }
+#note h2 { font-size:15px; margin:0 0 6px } #note ul { margin:0; padding-left:20px } #note li { margin:3px 0 }
+#note p { margin:8px 0 0; color:var(--soft); font-size:13px }
+#msg { min-height:21px; color:var(--soft); font-size:13px; margin:8px 2px 0; }
+#msg.bad { color:#c93a12; font-weight:600 }
+@media (max-width:720px) { .top { grid-template-columns:1fr } #lcd { margin:0 auto; order:-1 } .knobs { grid-template-columns:repeat(4,1fr) } .key small { display:none } .btns { gap:6px } .b small { display:none } }
+</style>
+</head>
+<body>
+<main>
+  <div class="bar">
+    <h1>SPOOL on a simulated FM-1</h1>
+    <button id="sound" class="off">Turn sound on</button>
+    <select id="load" aria-label="What to load">
+      <option value="0">My FM-1 (keeps what you save)</option>
+      <option value="1">Example: Lankum, church drone</option>
+      <option value="2">Example: Fishmans, dub</option>
+      <option value="3">Example: J Dilla, feel</option>
+      <option value="4">Example: Fontaines / Wednesday, noise</option>
+      <option value="5">Example: Radiohead, morph</option>
+      <option value="6">Example: play over a bounced drone</option>
+    </select>
+    <button id="cycle">Restart</button>
+    <button id="erase">Erase all</button>
+  </div>
+  <div id="unit">
+    <div class="top">
+      <div class="knobs" id="kl"></div>
+      <canvas id="lcd" width="240" height="240" role="img" aria-label="The FM-1's screen"></canvas>
+      <div><div class="knobs" id="kr"></div><div class="oct" id="oct"></div></div>
+    </div>
+    <div class="row4" id="k4"></div>
+    <div class="btns" id="btns"></div>
+    <div id="keys"></div>
+  </div>
+  <div id="msg" role="status"></div>
+  <div id="note"></div>
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const FRAMES = 352, FS = 44100;
+/* ---- controls: ids as firmware/src/panel.c (enum B_*, EN_*) */
+const BTN = [["FX",0,"KeyU","U"],["SEL",1,"KeyI","I"],["ENV",2,"KeyO","O"],["LFO",3,"KeyP","P"],["EDIT",4,"BracketLeft","["],["GLO",5,"BracketRight","]"],
+  ["HOME",6,"Digit7","7"],["SAVE",7,"Digit8","8"],["ARP",8,"Digit9","9"],["SEQ",9,"Digit0","0"],["PLAY",10,"Space","space"],["REC",11,"Enter","enter"]];
+const OCT = [["OCT−",12,"ArrowLeft","←"],["OCT+",13,"ArrowRight","→"]];
+const KN = [["MASTER",-1,"#kl"],["ALGORITHM",1,"#kl"],["PRESETS",2,"#kr"],["SELECT",0,"#kr"],["KNOB 1",3,"#k4","--k1"],["KNOB 2",4,"#k4","--k2"],["KNOB 3",5,"#k4","--k3"],["KNOB 4",6,"#k4","--k4"]];
+const WHITE = ["KeyZ","KeyX","KeyC","KeyV","KeyB","KeyN","KeyM","Comma","Period","Slash","KeyQ","KeyW","KeyE","KeyR","KeyT","KeyY"];
+const WL = "Z X C V B N M , . / Q W E R T Y".split(" ");
+const BLACK = {1:["KeyS","S"],3:["KeyD","D"],5:["KeyF","F"],8:["KeyH","H"],10:["KeyJ","J"],13:["KeyL","L"],15:["Semicolon",";"],17:["Digit1","1"],20:["Digit3","3"],22:["Digit4","4"],25:["Digit6","6"]};
+let ev = [];
+const send = (t, id, v) => { ev.push(t, id, v & 255); if (!ctx || ctx.state !== "running") return; pump(); };
+const codes = {}, all = [];
+let lastKnob = 3;
+
+function hold(el, type, id, code) {
+  const st = { el, type, id, n:0, latch:false };
+  st.set = on => { const was = st.n > 0; st.n = Math.max(0, st.n + (on ? 1 : -1)); const is = st.n > 0; if (was !== is) { send(type, id, is ? 1 : 0); el.classList.toggle("down", is); } };
+  el.addEventListener("pointerdown", e => {
+    e.preventDefault(); wake();
+    if (st.latch) { st.latch = false; el.classList.remove("held"); st.set(false); return; }
+    if (type === 0 && (e.shiftKey || e.button === 2)) { st.latch = true; el.classList.add("held"); st.set(true); return; }
+    el.setPointerCapture(e.pointerId); st.set(true);
+    const up = () => { el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); st.set(false); };
+    el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+  });
+  el.addEventListener("contextmenu", e => e.preventDefault());
+  if (code) codes[code] = st;
+  all.push(st);
+}
+function button(def, box) {
+  const b = document.createElement("button"); b.className = "b"; b.tabIndex = -1; b.innerHTML = def[0] + "<small>" + def[3] + "</small>";
+  b.dataset.led = def[1]; $(box).append(b); hold(b, 0, def[1], def[2]);
+}
+BTN.forEach(d => button(d, "#btns")); OCT.forEach(d => button(d, "#oct"));
+let master = 255; const turns = {};
+KN.forEach(([name, role, box, c]) => {
+  const d = document.createElement("div"); d.className = "k";
+  d.innerHTML = `<div class="knob" tabindex="0" role="spinbutton" aria-label="${name}"><i></i></div>${name}<div class="pm"><button tabindex="-1" aria-label="${name} down">−</button><button tabindex="-1" aria-label="${name} up">+</button></div>`;
+  const k = d.querySelector(".knob"), mark = d.querySelector("i"); let a = role < 0 ? 135 : 0;
+  if (c) k.style.setProperty("--c", `var(${c})`);
+  const show = () => mark.style.transform = `rotate(${a}deg)`;
+  const turn = n => { if (!n) return; wake(); lastKnob = role;
+    if (role < 0) { master = Math.max(0, Math.min(255, master + 6 * n)); a = -135 + 270 * master / 255; send(3, 0, master); }
+    else { a += 15 * n; send(2, role, Math.max(-60, Math.min(60, n))); } show(); };
+  d.turn = turn; if (role >= 0) turns[role] = turn;
+  let y = null, acc = 0, w = 0;
+  k.addEventListener("pointerdown", e => { e.preventDefault(); k.focus(); k.setPointerCapture(e.pointerId); y = e.clientY; acc = 0; });
+  k.addEventListener("pointermove", e => { if (y === null) return; acc += y - e.clientY; y = e.clientY; const n = Math.trunc(acc / 9); acc -= n * 9; turn(n); });
+  for (const t of ["pointerup", "pointercancel"]) k.addEventListener(t, () => y = null);
+  k.addEventListener("wheel", e => { e.preventDefault(); w -= e.deltaMode ? e.deltaY * 24 : e.deltaY; const n = Math.trunc(w / 24); w -= n * 24; turn(n); }, { passive:false });
+  k.addEventListener("keydown", e => { if (e.code === "ArrowUp" || e.code === "ArrowDown") { e.preventDefault(); e.stopPropagation(); turn(e.code === "ArrowUp" ? 1 : -1); } });
+  const pm = d.querySelectorAll(".pm button"); pm[0].onclick = () => turn(-1); pm[1].onclick = () => turn(1);
+  show(); $(box).append(d);
+});
+{ let w = 0; const names = ["F","F#","G","G#","A","A#","B","C","C#","D","D#","E"];
+  for (let i = 0; i < 27; i++) {
+    const bk = names[i % 12].length > 1, k = document.createElement("button"); k.tabIndex = -1; k.className = "key " + (bk ? "bk" : "w"); k.dataset.led = 14 + i;
+    k.style.left = bk ? `calc(${6.25 * w}% - 2%)` : 6.25 * w + "%";
+    const [code, lab] = bk ? BLACK[i] : [WHITE[w], WL[w]];
+    k.innerHTML = (bk ? "" : `<span>${w + 1}</span>`) + `<small>${lab}</small>`; k.setAttribute("aria-label", "Key " + names[i % 12]);
+    if (!bk) w++;
+    $("#keys").append(k); hold(k, 1, i, code);
+  } }
+const typing = e => e.target.matches("select") || e.metaKey || e.ctrlKey || e.altKey;
+addEventListener("keydown", e => {
+  if (typing(e)) return;
+  if (e.code === "ArrowUp" || e.code === "ArrowDown") { e.preventDefault(); turns[lastKnob] && turns[lastKnob](e.code === "ArrowUp" ? 1 : -1); return; }
+  const s = codes[e.code]; if (!s) return; e.preventDefault(); if (e.repeat || s.kb) return; wake(); s.kb = true; s.set(true); });
+addEventListener("keyup", e => { const s = codes[e.code]; if (s && s.kb) { e.preventDefault(); s.kb = false; s.set(false); } });
+addEventListener("blur", () => all.forEach(s => { if (s.kb) { s.kb = false; s.set(false); } }));
+
+/* ---- the screen and the lights */
+const g = $("#lcd").getContext("2d"), img = g.createImageData(240, 240), leds = [...document.querySelectorAll("[data-led]")];
+/* (the lights are by matrix id: OCT− 0, OCT+ 1, then the buttons 2..13, the keys 14..40) */
+const ledId = n => n >= 14 ? n : n >= 12 ? n - 12 : n + 2;
+function draw(b, off) { const d = img.data; for (let i = 0, j = off, p = 0; i < 57600; i++, j += 2, p += 4) { const v = b[j] << 8 | b[j + 1]; d[p] = (v >> 11) * 255 / 31; d[p + 1] = (v >> 5 & 63) * 255 / 63; d[p + 2] = (v & 31) * 255 / 31; d[p + 3] = 255; } g.putImageData(img, 0, 0); }
+function light(b) { for (const e of leds) { const v = b[8 + ledId(+e.dataset.led)]; if (e._v === v) continue; e._v = v; e.classList.toggle("lit", !!(v & 1)); e.classList.toggle("dim", !(v & 1) && !!(v & 2)); e.classList.toggle("bg", !(v & 3) && !!(v & 4)); } }
+
+/* ---- the clock: with sound, the audio asks for what it needs next; without, a timer */
+let taken = false, id = 0, session = 0, busy = false, stopped = true, ctx = null, node = null, fill = 0, target = 1400, drops = 0, t0 = 0, since = 0;
+const say = (t, bad) => { $("#msg").textContent = t; $("#msg").className = bad ? "bad" : ""; };
+async function run(n) {
+  const body = new Uint8Array(ev.splice(0, 3000));
+  const mine = session, r = await fetch(`/run/${id}/${n}`, { method:"POST", body });
+  if (mine !== session) return;                          /* (a restart came in between) */
+  if (r.status === 409) { stopped = true; taken = true; say("The simulator is being played from another tab. Click anywhere here to bring it back.", true); return; }
+  if (!r.ok) throw 0;
+  const buf = await r.arrayBuffer(); if (mine !== session) return;
+  const b = new Uint8Array(buf), pcm = b[0] * FRAMES * 4;
+  light(b); if (b[1]) draw(b, 64 + pcm);
+  if (node && ctx.state === "running" && pcm) { node.port.postMessage(buf.slice(64, 64 + pcm)); fill += pcm / 4; }
+}
+async function pump() {
+  if (busy || stopped) return; busy = true;
+  try { for (let n; !stopped && (n = Math.min(24, Math.ceil((target - fill) / FRAMES))) > 0;) await run(n); }
+  catch (e) { if (!stopped) lost(); }
+  busy = false;
+}
+setInterval(async () => {
+  if (stopped || busy || (ctx && ctx.state === "running")) { t0 = performance.now(); return; }
+  const n = Math.min(4, Math.floor((performance.now() - t0) / 7.98)); if (n < 1) return; t0 += n * 7.98; if (performance.now() - t0 > 200) t0 = performance.now();
+  busy = true; try { await run(n); } catch (e) { if (!stopped) lost(); } busy = false;
+}, 16);
+async function hello() {
+  const mine = ++session; clearTimeout(retry); retry = 0;
+  try { const r = await (await fetch("/hello", { method:"POST" })).json(); if (mine !== session) return; id = r.id; $("#load").value = r.example; stopped = false; since = t0 = performance.now(); fill = 0; if (node) node.port.postMessage(0); notes(r.example);
+    ev = []; send(3, 0, master); all.forEach(s => { if (s.latch) { s.latch = false; s.el.classList.remove("held"); } s.n = 0; s.el.classList.remove("down"); }); $("#erase").disabled = r.example > 0;
+    say(ctx ? "" : "Sound is off until you click “Turn sound on”."); if (ctx) pump(); }
+  catch (e) { if (mine === session) lost(); }
+}
+addEventListener("pointerdown", () => { if (taken) { taken = false; hello(); } }, true);
+let retry = 0, starting = 0;                             /* starting: until when silence is no fault */
+function lost() { if (retry) return; stopped = true; const wait = performance.now() < starting; say(wait ? "Starting…" : "The simulator isn't answering. Trying again…", !wait); retry = setTimeout(hello, wait ? 200 : 700); }
+const WORK = `registerProcessor("fm1", class extends AudioWorkletProcessor {
+  constructor() { super(); this.b = new Float32Array(65536); this.r = this.w = 0; this.n = 0; this.on = false; this.under = 0; this.last = [0, 0];
+    this.port.onmessage = e => { if (!e.data) { this.r = this.w; this.on = false; return; } const p = new Int16Array(e.data); for (let i = 0; i < p.length; i++) this.b[this.w++ & 65535] = p[i] / 32768; }; }
+  process(i, o) { const L = o[0][0], R = o[0][1] || L; const have = this.w - this.r >> 1; if (!this.on && have >= 1000) this.on = true;
+    for (let k = 0; k < L.length; k++) { if (this.on && this.w - this.r >= 2) { L[k] = this.last[0] = this.b[this.r++ & 65535]; R[k] = this.last[1] = this.b[this.r++ & 65535]; } else { if (this.on) { this.on = false; this.under++; } L[k] = this.last[0] *= .99; R[k] = this.last[1] *= .99; } }
+    if (++this.n % 2 === 0) this.port.postMessage([this.w - this.r >> 1, this.under]); return true; } });`;
+let waking = false;
+async function wake() {
+  if (waking || (ctx && ctx.state === "running")) return; waking = true;
+  try {
+    if (!ctx) { ctx = new AudioContext({ sampleRate:FS, latencyHint:"interactive" }); await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORK], { type:"text/javascript" })));
+      node = new AudioWorkletNode(ctx, "fm1", { numberOfInputs:0, outputChannelCount:[2] }); node.connect(ctx.destination);
+      node.port.onmessage = e => { fill = e.data[0]; if (e.data[1] > drops) { drops = e.data[1]; if (!stopped && performance.now() - since > 1500) target = Math.min(6000, target + 300); } pump(); };
+      ctx.onstatechange = () => { const on = ctx.state === "running"; $("#sound").className = on ? "" : "off"; $("#sound").textContent = on ? "Sound is on" : "Turn sound on"; if (on) say(""); }; }
+    await ctx.resume(); ctx.onstatechange();
+  } catch (e) { say("The browser would not start the sound: " + e.message, true); }
+  waking = false;
+}
+$("#sound").onclick = () => ctx && ctx.state === "running" ? ctx.suspend() : wake();
+async function start(path) { stopped = true; session++; clearTimeout(retry); retry = -1; starting = performance.now() + 8000; say("Starting…"); $("#load").blur(); try { await fetch(path, { method:"POST" }); } catch (e) {} setTimeout(hello, 250); }
+$("#load").onchange = e => { wake(); start("/start/" + e.target.value); };
+$("#cycle").onclick = () => start("/start/" + $("#load").value);
+$("#erase").onclick = () => { if (confirm("Erase everything saved in the simulator? Your real FM-1 is not affected.")) start("/erase"); };
+
+/* ---- what to try */
+const HELP = "Buttons: click, or <b>Shift-click to keep one held</b> while you use keys and knobs. Knobs: scroll, drag up and down, or − and +. The small letters are the computer keys.";
+const TRY = [
+  ["Your own FM-1", ["<b>ALGORITHM</b> picks the track (4 is the drums), <b>PRESETS</b> its sound.", "Press <b>REC</b>, play a few bars, and press <b>REC</b> again on the next “1”: the loop closes and plays.", "New effects: tap <b>FX</b>, then turn <b>SELECT</b> to the pages <b>DUB</b>, <b>CHURCH</b> and <b>SPACE</b>.", "Save: hold <b>SAVE</b> and press white key <b>5</b> to store the loop in section A. It is written about three seconds after you stop; <b>Restart</b> then switches the FM-1 off and on again."]],
+  ["Lankum: a wall from three drones", ["Press <b>PLAY</b>.", "Tap <b>FX</b> and turn <b>SELECT</b> to <b>CHURCH</b>. <b>KNOB 1</b> switches between hall, church and spring; <b>KNOB 2</b> adds the octave below, <b>KNOB 3</b> the dirt, <b>KNOB 4</b> moves the microphones.", "On the <b>SPACE</b> page, <b>KNOB 3</b> is GLUE: turn it down and hear the wall fall apart."]],
+  ["Fishmans: the echo as an instrument", ["Press <b>PLAY</b>.", "Hold <b>FX</b> and press <b>OCT+</b>: the flute is thrown into the echo while you hold it.", "Hold <b>GLO</b> and press white key <b>4</b> to mute the drums: their echoes keep ringing. The same key brings them back.", "Tap <b>FX</b>, <b>SELECT</b> to <b>DUB</b>: <b>KNOB 1</b> is the tape, <b>KNOB 2</b> sends the echo into the reverb."]],
+  ["J Dilla: behind the beat", ["Press <b>PLAY</b>. The snare is early, the kick late, the hats straight.", "Tap <b>GLO</b> and turn <b>SELECT</b> to <b>FEEL</b>: <b>KNOB 1–3</b> move tracks 1–3 early or late, <b>KNOB 4</b> is HUMAN."]],
+  ["Fontaines / Wednesday: noise", ["Press <b>PLAY</b>. The drums go through SMASH, the guitar through fuzz, and track 3 is feedback.", "Turn <b>ALGORITHM</b> to a track, then tap <b>FX</b> and <b>SELECT</b> to <b>INSERT</b> to change its effect."]],
+  ["Radiohead: one section melts into another", ["Press <b>PLAY</b>. This is section A.", "Hold <b>SAVE</b> and press white key <b>2</b>. The screen shows <b>NEXT: B</b>; on the next bar B starts, and its sound melts in over four bars.", "On <b>FX → SPACE</b>, <b>KNOB 4</b> (MORPH) sets how long that takes."]],
+  ["Playing over a bounced drone", ["Press <b>PLAY</b>. The drone was made with all four tracks and recorded into a sample slot, so all four are free again.", "To bounce your own: tap <b>SAVE</b> on any other page, <b>SELECT</b> to <b>BOUNCE</b>, then turn <b>KNOB 4</b> two clicks."]]];
+function notes(x) { const t = TRY[x] || TRY[0]; $("#note").innerHTML = `<h2>${t[0]}</h2><ul>${t[1].map(l => `<li>${l}</li>`).join("")}</ul><p>${HELP}</p>`; }
+hello();
+</script>
+</body>
+</html>

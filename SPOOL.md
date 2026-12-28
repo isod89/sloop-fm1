@@ -77,7 +77,7 @@ DRONE tunes to the key set on the SEL page. On **NOTE** it follows the last note
 
 - Hold **SAVE**. White keys **1–4** play sections A–D and **9–12** play **E–H**.
 - Keys **5–8** store into A–D as before. For any section: key **15**, then the section's key.
-- **You can save and load while the music plays.** The write happens in the background.
+- **You can save and load while the music plays.** What you store is kept in memory, and written for good about three seconds after you stop. **Stop before you switch off**, or it is lost.
 - **A pattern per track:** hold SAVE and turn **KNOB 1–4** to give that track the pattern it has in another section. It brings the notes only, not the sound.
 - **MORPH** (SPACE page) glides from one section's sound to the next over 1 to 32 bars.
 
@@ -110,6 +110,10 @@ After SLOOP's own in the PRESETS list: **DUB BASS, WORN EP, HARMONIUM, HURDYGURD
 **Radiohead: machines that drift.** ONDES as the lead with a long GLIDE. WORN EP with a CHANCE of 70 % on some steps, 2ND TIME on others. GRAIN from a bounced LOOP an octave down. TEMPR LOOSE.
 
 These settings are starting points, chosen from how each record sounds. They are not measurements of the records.
+
+## Try it without an FM-1
+
+`sh tools/sim/run.sh` runs the whole firmware on your computer, with its screen, knobs, buttons, keys and sound. Open **http://127.0.0.1:8792** in a browser. It has an example loop for each idea above. It needs a C compiler and Python 3 with Pillow. It does not show the FM-1's processor limit, USB or MIDI.
 
 ## Before you install: back up
 
