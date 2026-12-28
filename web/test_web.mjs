@@ -1148,6 +1148,28 @@ async function editorDsyn() {
     E.parse[C.INFO] = parse0;
     ok(!!p2 && err && err.code === "bkNewer" && writes === 0, "backup: 2.6 projects into a 2.5 FM-1: refused (bkNewer), nothing written");
   }
+  {   /* SPOOL: a backup onto an FM-1 with four sections (SLOOP 2.8.5: 50 globals): E..H empty: left out; E holds something: refused, nothing written */
+    const parse0 = E.parse[C.INFO];
+    const begun = [];
+    const rq4 = async (r, o) => {
+      if (r[0] === C.INFO) return { info4: { ...parse0(await rq(r, o)), version: "SLOOP 2.8.5", gcount: 50 } };
+      if (r[0] === C.BK_PUT && r[1][0] === 0) begun.push(r[1][1]);
+      return rq(r, o);
+    };
+    const S0 = JSON.parse(JSON.stringify(M)), SE = JSON.parse(JSON.stringify(M));
+    S0.firmware = SE.firmware = "SPOOL 1.0";
+    S0.objects = S0.objects.filter((x) => x.id < 12 || x.id > 15);
+    SE.objects = S0.objects.concat([{ ...S0.objects.find((x) => x.id === 0), id: 12 }]);
+    let e0 = null, eE = null, n0 = 0;
+    E.parse[C.INFO] = (a) => (a && a.info4 ? a.info4 : parse0(a));
+    try { await E.backupRestore(rq4, S0); } catch (e) { e0 = e; }
+    n0 = begun.length;
+    const none = !begun.some((id) => id >= 12 && id <= 15);
+    try { await E.backupRestore(rq4, SE); } catch (e) { eE = e; }
+    E.parse[C.INFO] = parse0;
+    ok(!e0 && n0 > 5 && none, "backup: SPOOL's into an FM-1 with four sections, E..H empty: restored, E..H never sent");
+    ok(eE && eE.code === "bkNewer" && begun.length === n0, "backup: section E holds something, an FM-1 with four sections: refused (bkNewer), nothing written");
+  }
   done();
   const old = attachMock({ v9: true });
   const oi = E.parse[C.INFO](await old.rq(E.req.info()));
@@ -1243,8 +1265,8 @@ async function editorLivePage() {
   const info = E.parse[C.INFO](await rq(E.req.info()));
   let s = await live(L.STATE);
   const raw = await rq(E.req.live(L.STATE));
-  ok(info.proto === 12 && raw.length === 50 && s.pro && s.master === -1 && s.dtw.length === 16 && s.dtw[0].tune === 0 && !s.playing && s.ready === 1 && s.tracks.length === 4 && s.bpm === m.state.g[0] && s.sec === -1 && s.fx === -1,
-    "live page: the state (50 bytes as editor_live.c): stopped, 4 tracks, BPM, no section, no effect, A stored, the master on its knob, the pads as the kit");
+  ok(info.proto === 12 && raw.length === 51 && s.pro && s.master === -1 && s.dtw.length === 16 && s.dtw[0].tune === 0 && !s.playing && s.ready === 1 && s.tracks.length === 4 && s.bpm === m.state.g[0] && s.sec === -1 && s.fx === -1,
+    "live page: the state (51 bytes as editor_live.c): stopped, 4 tracks, BPM, no section, no effect, A stored, the master on its knob, the pads as the kit");
   s = await live(L.PLAY, 1);
   ok(s.playing && m.state.playing, "live page: PLAY plays");
   await live(L.KEY, L.LY_MIX, L.MUTE + 1, 1); s = await live(L.KEY, L.LY_MIX, L.MUTE + 1, 0);
@@ -1315,7 +1337,8 @@ function editorLivePro() {
     "P_ASWING", "P_AHOLD", "P_AORDER"].map((k) => ids[k]);
   const gn = ((/enum \{\s*\/\* global parameters \*\/([^}]*)\}/.exec(ch) || [])[1] || "").replace(/\/\*[\s\S]*?\*\//g, "").split(",").map((x) => x.trim()).filter(Boolean);
   const gwant = ["G_FILT", "G_DUST", "G_DUCK", "G_DRREV", "G_DRDLY", "G_DTIME", "G_DFDBK", "G_DCOLOR", "G_DMIX", "G_RSIZE", "G_RDAMP", "G_CRATE", "G_CDEPTH",
-    "G_TXSRC", "G_TXLVL", "G_TXTONE", "G_TXMOVE", "G_TXRATE", "G_TXWHEN", "G_TXDUCK", "G_SWING"].map((k) => gn.indexOf(k));
+    "G_TXSRC", "G_TXLVL", "G_TXTONE", "G_TXMOVE", "G_TXRATE", "G_TXWHEN", "G_TXDUCK", "G_SWING",
+    "G_DTAPE", "G_DREV", "G_RTYPE", "G_RLOW", "G_RDIRT", "G_AIR", "G_WIDTH", "G_GLUE"].map((k) => gn.indexOf(k));   /* (the last line: SPOOL) */
   ok(js(X.TP) === js(want) && ids.P_E0 === X.E0 && js(X.GP) === js(gwant) && gn.indexOf("G_BPM") === X.BPM,
     "live pro: the scenes' parameters == core.h P_* / G_* (P_E0 63)");
   const p = (lvl, pan, flt, ins, e0) => { const a = []; a[39] = pan; a[50] = flt; a[53] = ins; a[63] = e0; return { level: lvl, mute: 0, engine: 0, preset: 0, p: a }; };

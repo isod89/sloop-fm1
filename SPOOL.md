@@ -8,7 +8,7 @@ The ideas come from two people behind the desk: **Zak (Kazuyuki Matsumura)**, wh
 
 Everything SLOOP does is still here and works the same way, so [SLOOP.md](SLOOP.md) and [GUIDE.md](GUIDE.md) still apply. This page covers only what is new.
 
-> **Status: not yet run on an FM-1.** It passes SLOOP's own test suite and the new tests on a computer. A build for the device and a first run on hardware are still to come. Save a backup before you install it.
+> **Status: not yet run on an FM-1.** It builds for the device and is tested on computers only. A first run on hardware is still to come. Save a backup before you install it.
 
 > **Nothing changes until you turn it on.** With every new setting where it starts, SPOOL's sound is identical to SLOOP 2.8.5, sample for sample. The one exception is the metronome, which is about half as loud (GLO → DRUMS → CLICK).
 
