@@ -31,14 +31,16 @@ jobs:
       - name: Build
         run: |
           export JIELI_TOOLCHAIN="$HOME/.jieli/toolchain" AC79_SDK="$HOME/fw-AC79_AIoT_SDK"
-          ./build.sh 2>&1 | tee build.log
+          sh build.sh 2>&1 | tee build.log
           sha256sum build/felucca.fwsc | tee -a build.log
         shell: bash
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: spool-fm1
           path: |
             build/felucca.fwsc
+            build/*.map
             build.log
       - name: Tests
         run: |
