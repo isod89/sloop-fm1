@@ -35,7 +35,7 @@ static void late(uint32_t l, int32_t v) { fl_late[l / 8u] = (fl_late[l / 8u] & ~
 #define G(x) song.g[G_##x]
 #define KIT(n) do { uint32_t z; for (z = 0; z < DRUM_KITS; z++) if (!strcmp(DRUM_KIT_NAMES[z], n)) break; if (z == DRUM_KITS) { printf("no kit %s\n", n); exit(1); } TDRUM->p[P_E0] = (int16_t)z; } while (0)
 
-static void lankum(void)
+static void ex_drone(void)
 {
     int a = 1;
     G(BPM) = 60; clear(64); KIT("DEEP");
@@ -54,7 +54,7 @@ static void lankum(void)
     }
 }
 
-static void fishmans(void)
+static void ex_dub(void)
 {
     int a = 1;
     G(BPM) = 82; KIT("ACOUSTIC");
@@ -73,7 +73,7 @@ static void fishmans(void)
     }
 }
 
-static void dilla(void)
+static void ex_feel(void)
 {
     int a = 1;
     G(BPM) = 86; KIT("BOOMBAP");
@@ -92,7 +92,7 @@ static void dilla(void)
     }
 }
 
-static void noise(void)
+static void ex_noise(void)
 {
     int a = 1;
     G(BPM) = 132; KIT("ACOUSTIC");
@@ -108,7 +108,7 @@ static void noise(void)
     }
 }
 
-static void radio(void)
+static void ex_morph(void)
 {
     G(BPM) = 74; KIT("LO-FI"); clear(64);
     snd(0, "ONDES"); snd(1, "WORN EP"); snd(2, "SOFT PAD");
@@ -125,7 +125,7 @@ static void radio(void)
     section_load(0); run(0.3); G(RTYPE) = 1; G(DTAPE) = 70, G(DREV) = 50; G(MORPH) = 3;
 }
 
-static void bounced(void)
+static void ex_bounce(void)
 {
     uint32_t i; 
     G(BPM) = 72; clear(64); KIT("DEEP");
@@ -142,5 +142,5 @@ static void bounced(void)
     dr(0, "x.....x...x....."); dr(2, "....x.......x..."); dr(4, "x.x.x.x."); trk[2].p[P_LEVEL] = 78;
 }
 
-static void (*const EXAMPLES[])(void) = {lankum, fishmans, dilla, noise, radio, bounced};
+static void (*const EXAMPLES[])(void) = {ex_drone, ex_dub, ex_feel, ex_noise, ex_morph, ex_bounce};
 #define NEXAMPLE (sizeof EXAMPLES / sizeof EXAMPLES[0])

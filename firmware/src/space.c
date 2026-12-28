@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* Dub and drone (FX > DUB, CHURCH, SPACE; INSERT SUB), included by fx.c. After two ways of making records:
- *   the dub mix of a live band (Zak with Fishmans): an echo that is an instrument (its speed, its runaway), thrown from
+ *   a dub mix played live at the desk: an echo that is an instrument (its speed, its runaway), thrown from
  *   one sound at a time, on into the reverb; parts cut to their echoes, everything but the lead stepped back into the air;
- *   drones played back into a church (John 'Spud' Murphy with Lankum): clean, an octave down and distorted together, the
+ *   drones played back into a church: clean, an octave down and distorted together, the
  *   room recorded near or far, squashed and laid under the dry sound.
  * Every setting's default is off, and off nothing here runs: the mix is SLOOP's, bit for bit (tests/golden.txt).
  *

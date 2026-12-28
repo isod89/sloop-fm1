@@ -4,7 +4,7 @@
 
 **Dub and drone for the M-VAVE FM-1.** SPOOL is [SLOOP 2.8.5](SLOOP.md) with an echo you can play, rooms you can feed, drones that ring by themselves, drums that sit behind the beat, and eight sections instead of four. The name is SLOOP rearranged, and what a tape echo runs on.
 
-The ideas come from two people behind the desk: **Zak (Kazuyuki Matsumura)**, who mixed Fishmans live as if the desk were an instrument, and **John "Spud" Murphy**, who builds Lankum's walls of sound by playing drones back into real rooms, clean, distorted and an octave down.
+The new parts do three things. They make the effects playable: an echo that bends, wears and feeds back under your hands. They build size: drones, octaves below, and rooms you play a sound back into. And they loosen the timing: drums and tracks that sit ahead of or behind the beat, and loops that change from one pass to the next.
 
 Everything SLOOP does is still here and works the same way, so [SLOOP.md](SLOOP.md) and [GUIDE.md](GUIDE.md) still apply. This page covers only what is new.
 
@@ -97,23 +97,23 @@ After SLOOP's own in the PRESETS list: **DUB BASS, WORN EP, HARMONIUM, HURDYGURD
 
 ## Starting points
 
-**Lankum: a wall from one chord.** HARMONIUM on track 1, holding root and fifth. HURDYGURDY on track 2, one low note. TEMPR PURE, ROOM CHRCH, LOW 60 %, DIRT 40 %, MIC well up. Bounce four bars as a BED, then play over it. MORPH 16 bars into a section with everything up.
+**Drone: a wall from one chord.** HARMONIUM on track 1, holding root and fifth. HURDYGURDY on track 2, one low note. TEMPR PURE, ROOM CHRCH, LOW 60 %, DIRT 40 %, MIC well up. Bounce four bars as a BED, then play over it. MORPH 16 bars into a section with everything up.
 
-**Fishmans: the desk is the fifth member.** DUB BASS and a dry kit. TAPE 60 %, TIME 1/8D, TOREV 40 %, THROW TRACK, MUTE DUB. Take the kick out of the echo (DRUMS → SENDS). Mute the drums for a bar and let the echoes play. AIR 30 % with the lead selected.
+**Dub: the echo as an instrument.** DUB BASS and a dry kit. TAPE 60 %, TIME 1/8D, TOREV 40 %, THROW TRACK, MUTE DUB. Take the kick out of the echo (DRUMS → SENDS). Mute the drums for a bar and let the echoes play. AIR 30 % with the lead selected.
 
-**J Dilla: the grid is a suggestion.** Boom-bap kit. Snare LATE −1 or −2 (rushing), hats SWING off, kick LATE +1, HUMAN 20 %. WORN EP a little late on LATE2. SMASH on the drums at half mix. Bounce a bar as CHOPS and replay it out of order.
+**Behind the beat: the grid is a suggestion.** Boom-bap kit. Snare LATE −1 or −2 (rushing), hats SWING off, kick LATE +1, HUMAN 20 %. WORN EP a little late on LATE2. SMASH on the drums at half mix. Bounce a bar as CHOPS and replay it out of order.
 
-**Fontaines D.C.: drive and nerves.** PLUCK BASS with SOFT drive, straight eighths. FEEDBACK holding one note through the verse. SPRNG on the reverb, GLUE 50 %. Leave HUMAN near 10 %: tight, not perfect.
+**Driving: tight and tense.** PLUCK BASS with SOFT drive, straight eighths. FEEDBACK holding one note through the verse. SPRNG on the reverb, GLUE 50 %. Leave HUMAN near 10 %: tight, not perfect.
 
-**Wednesday: pretty, then not.** STEEL GTR with INSERT TAPE in section A. In section B the same part with FUZZ and FEEDBACK under it. MORPH off, so it hits at once.
+**Quiet, then loud.** STEEL GTR with INSERT TAPE in section A. In section B the same part with FUZZ and FEEDBACK under it. MORPH off, so it hits at once.
 
-**Radiohead: machines that drift.** ONDES as the lead with a long GLIDE. WORN EP with a CHANCE of 70 % on some steps, 2ND TIME on others. GRAIN from a bounced LOOP an octave down. TEMPR LOOSE.
+**Drift: a loop that never quite repeats.** ONDES as the lead with a long GLIDE. WORN EP with a CHANCE of 70 % on some steps, 2ND TIME on others. GRAIN from a bounced LOOP an octave down. TEMPR LOOSE.
 
-These settings are starting points, chosen from how each record sounds. They are not measurements of the records.
+These settings are only starting points. Change them by ear.
 
 ## Try it without an FM-1
 
-`sh tools/sim/run.sh` runs the whole firmware on your computer, with its screen, knobs, buttons, keys and sound. Open **http://127.0.0.1:8792** in a browser. It has an example loop for each idea above. It needs a C compiler and Python 3 with Pillow. It does not show the FM-1's processor limit, USB or MIDI.
+`sh tools/sim/run.sh` runs the whole firmware on your computer, with its screen, knobs, buttons, keys and sound. Open **http://127.0.0.1:8792** in a browser. It has six example loops to start from. It needs a C compiler and Python 3 with Pillow. It does not show the FM-1's processor limit, USB or MIDI.
 
 ## Before you install: back up
 
@@ -149,4 +149,4 @@ Custom firmware is installed at your own risk. No warranty.
 
 SPOOL is based on [SLOOP](https://github.com/isod89/sloop-fm1) by isod89, which is based on [Felucca](https://github.com/hugelton/Felucca) by Leo Kuroshita / Hügelton Instruments. All of [SLOOP's credits](SLOOP.md#rescue-going-back-credits) apply. GPL-3.0.
 
-SPOOL is not connected with any of the artists or engineers named here. M-VAVE and FM-1 are trademarks of their owners.
+M-VAVE and FM-1 are trademarks of their owners.
