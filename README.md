@@ -15,7 +15,7 @@ A four-track groovebox firmware with an echo you can play, rooms to play back in
 
 **SPOOL 1.0 is a modified version of [SLOOP 2.8.5](https://github.com/isod89/sloop-fm1)** by isod89, which is based on [Felucca](https://github.com/hugelton/Felucca) by Leo Kuroshita / Hügelton Instruments. It is free and open source (GPL-3.0). Everything SLOOP does is still here and works the same way. The name is SLOOP rearranged, and what a tape echo runs on.
 
-The new parts follow two people behind the desk: **Zak (Kazuyuki Matsumura)**, who mixed Fishmans live as if the desk were an instrument, and **John "Spud" Murphy**, who builds Lankum's walls of sound by playing drones back into real rooms. Fontaines D.C., Wednesday, Radiohead and J Dilla shaped the rest.
+The new parts do three things. They make the effects playable: an echo that bends, wears and feeds back under your hands. They build size: drones, octaves below, and rooms you play a sound back into. And they loosen the timing: drums and tracks that sit ahead of or behind the beat, and loops that change from one pass to the next.
 
 > **Status: not yet run on an FM-1.** It builds for the device and is tested on computers only. Try it in your browser first, and save a backup before you install it.
 
@@ -96,7 +96,7 @@ The new parts follow two people behind the desk: **Zak (Kazuyuki Matsumura)**, w
 
 **DUB BASS, WORN EP, HARMONIUM, HURDYGURDY, TRON STR, ONDES, FEEDBACK.**
 
-How to play all of it, with starting points for each band: **[SPOOL.md](SPOOL.md)**. What changed in SLOOP up to 2.8.5: [SLOOP.md](SLOOP.md#new-in-28).
+How to play all of it: **[SPOOL.md](SPOOL.md)**. What changed in SLOOP up to 2.8.5: [SLOOP.md](SLOOP.md#new-in-28).
 
 ## Screens
 
@@ -138,7 +138,7 @@ It has been run on macOS only, and needs a C compiler and Python 3 with Pillow (
 
 **1. Back up.** Connect the FM-1 by USB, open the web editor of the firmware it runs now, and save a backup.
 
-**2. Get the package, `felucca.fwsc`.** There is no SPOOL release yet. Either take it from the latest successful **Build SPOOL** run under this repository's [Actions](../../actions) tab (the file `spool-fm1`, signed in to GitHub), or [build it yourself](BUILDING.md).
+**2. Get the package, `felucca.fwsc`.** There is no SPOOL release yet. Either take it from the latest successful **Build SPOOL** run under this repository's [Actions](https://github.com/seanmcmanus13/sloop-fm1/actions) tab (the file `spool-fm1`, signed in to GitHub), or [build it yourself](BUILDING.md).
 
 **3. Install it** with a USB **data** cable plugged straight in, no hub, and every other MIDI app closed.
 
@@ -242,7 +242,7 @@ More, on MIDI, USB audio and recording: [GUIDE.md](GUIDE.md#25-backup-rescue-goi
 
 ## Documentation
 
-- **[SPOOL.md](SPOOL.md)**: everything new, how to play it, and a starting point for each band
+- **[SPOOL.md](SPOOL.md)**: everything new, and how to play it
 - [GUIDE.md](GUIDE.md): SLOOP's complete guide, every button and page, with a cheat sheet
 - [SLOOP.md](SLOOP.md): SLOOP's manual, and what changed in each of its versions
 - [DEMARRAGE-RAPIDE-FR.md](DEMARRAGE-RAPIDE-FR.md): SLOOP's quick start in French
@@ -275,8 +275,6 @@ SLOOP's own credits, all of which apply here:
 - **Everyone who installed SLOOP, made music with it, commented, reported a bug or asked for a feature** — most of each update comes from your messages: parameter locks, DX7 patches, dotted delays and longer steps (2.4); in 2.6 a MIDI channel per track, sustain and pitch bend, step entry from a MIDI keyboard, TEXTURE, the fixed crackles, the web editor bug with the same value on two tracks, and the MIDI learn backup. You asked, tested and reported them.
 - Samples: Versilian Studios VSCO-2 CE and VCSL, Sonic Pi (all CC0). Font: Terminus and Terminus Bold (SIL OFL 1.1). Icons: Fukiai (MIT, Hügelton Instruments). PHASE engine after CrispyZebra (GPL); VOICE after klattsch (MIT); FM6: msfa from Dexed by Google Inc. and Pascal Gauthier (Apache-2.0).
 - Interface ideas after teenage engineering's pocket operators and EP-133, Elektron's step entry and Akai's MPC (swing, note repeat, erase).
-
-SPOOL is not connected with any of the artists, bands or engineers it names.
 
 ## Licence
 
