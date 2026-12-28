@@ -156,6 +156,10 @@ static const preset_t ANALOG_PRESETS[] = {
      XP(P_LD_PIT + 1, 1, P_LRATE + 1, 80, P_LFADE + 1, 60, P_GLIDE + 1, 30)},
     {"SAW BASS", {0, 6, 64, 0, 52, 30, 40, 64}, {0, 60, 60, 20}, 30, 1, FX(8, 0, 0, 4), XP(P_TRANS + 1, -24)},
     {"SINE PAD", {3, 10, 64, 4, 90, 0, 0, 32}, {80, 90, 118, 90}, 0, 0, FX(0, 60, 20, 65)},
+    /* SPOOL (INSERT 9 SUB, 10 DRONE, 11 SMASH, 12 TAPE: fx.c) */
+    {"HURDYGURDY", {0, 5, 50, 6, 78, 26, 36, 40}, {50, 90, 122, 62}, 0, 0, FX(6, 10, 0, 56), XP(P_ITYPE + 1, 10, P_IA + 1, 24, P_IB + 1, 108, P_IMIX + 1, 100)},
+    {"DUB BASS", {2, 0, 0, 0, 58, 10, 26, 30}, {2, 90, 96, 26}, 10, 1, FX(8, 0, 0, 6), XP(P_TRANS + 1, -24, P_GLIDE + 1, 30, P_ITYPE + 1, 11, P_IA + 1, 50)},
+    {"ONDES", {3, 3, 64, 2, 92, 0, 8, 64}, {18, 70, 122, 44}, 0, 1, FX(0, 0, 22, 62), XP(P_GLIDE + 1, 62, P_LD_PIT + 1, 3, P_LRATE + 1, 88, P_LFADE + 1, 60)},
 };
 
 /* (after Clipper 1.2) UNISON (voice.c unison_spread): both oscillators moved by r (Q32) of a turn of the note,

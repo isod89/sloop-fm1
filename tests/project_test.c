@@ -448,6 +448,41 @@ int main(void)
         memset(drum_tune, 0, sizeof drum_tune), memset(drum_dec, 0, sizeof drum_dec);
         bad += check("2.7 drum SOUND page: TUNE and DECAY of the 16 sounds kept in a project and a section; an older one: none", ok);
     }
+    {   /* FX > DUB, CHURCH, SPACE and the drums' SENDS: kept in a project (in the drum track's free ENV values), only the
+         * sends in a section; an older SLOOP's project (no check there): everything off; the drum track's ENV as ever */
+        static const uint8_t ID[10] = {G_DTAPE, G_DREV, G_THROW, G_DCUT, G_RTYPE, G_RLOW, G_RDIRT, G_RMIC, G_AIR, G_WIDTH};
+        uint32_t k, pass;
+        int same = 1, sect = 1, old = 1;
+        for (pass = 0; pass < 40u; pass++) {
+            int16_t want[10];
+            uint16_t me = (uint16_t)(pass * 40503u), mr = (uint16_t)(pass * 25173u + 77u);
+            for (k = 0; k < 10u; k++) {
+                const param_desc_t *d = &GP[ID[k]];
+                want[k] = pass == 0 ? d->min : pass == 1u ? d->max : (int16_t)(d->min + (int32_t)((pass * 7919u + k * 104729u) % (uint32_t)(d->max - d->min + 1)));
+                song.g[ID[k]] = want[k];
+            }
+            drum_noecho = pass == 1u ? 0xFFFFu : me, drum_norev = pass == 1u ? 0xFFFFu : mr;
+            me = drum_noecho, mr = drum_norev;
+            proj_capture(&q2);
+            same &= proj_ok(&q2);
+            for (k = 0; k < 10u; k++) song.g[ID[k]] = GP[ID[k]].def;
+            drum_noecho = drum_norev = 0;
+            proj_apply(&q2, 0);                    /* (a section) */
+            for (k = 0; k < 10u; k++) sect &= song.g[ID[k]] == GP[ID[k]].def;
+            sect &= drum_noecho == me && drum_norev == mr;
+            drum_noecho = drum_norev = 0;
+            proj_apply(&q2, 1);
+            for (k = 0; k < 10u; k++) same &= song.g[ID[k]] == want[k];
+            same &= drum_noecho == me && drum_norev == mr;
+            for (k = P_ATK; k <= P_ED_SHP; k++) same &= TDRUM->p[k] == TP[k].def;
+        }
+        for (k = P_ATK; k <= P_ED_SHP; k++) q2.t[TRK_DRUM].p[k] = TP[k].def;   /* (as an older SLOOP saves it) */
+        proj_apply(&q2, 1);
+        for (k = 0; k < 10u; k++) old &= song.g[ID[k]] == GP[ID[k]].def;
+        old &= !drum_noecho && !drum_norev;
+        bad += check("DUB, CHURCH, SPACE, the drums' SENDS: every value kept in a project (its size as before)", same && sizeof q2 == 3816u);
+        bad += check("  a song section brings the drums' sends only; an older project: everything off", sect && old);
+    }
     {   /* what format 6 packs in fewer bits holds every value: the byte parameters (P_ITYPE .. P_LPOL: 0..255), TEXTURE's
          * SRC (4 bits), WHEN and DUCK (1), RATE (a byte), LEVEL and TONE + 64 (7 bits each) */
         uint32_t k;
@@ -466,14 +501,14 @@ int main(void)
     q.t[1].lock[7].step = 4, q.t[1].lock[7].param = P_LEVEL, q.t[1].lock[7].val = 999;
     q.t[1].lock[8].step = 4, q.t[1].lock[8].param = 200, q.t[1].lock[8].val = 1;
     pt_set_mf(&q.t[1], 4, 0, FC_FILL), pt_set_mf(&q.t[1], 5, 0, FC_NOFILL);   /* steps 5, 6: fill only, no fill; */
-    pt_set_mf(&q.t[1], 6, 0, 3), pt_set_mf(&q.t[1], 7, 0, 3);                    /* 7, 8: 3 (-> normal) */
+    pt_set_mf(&q.t[1], 6, 0, 3), pt_set_mf(&q.t[1], 7, 0, 3);                    /* 7, 8: 3, SPOOL's 2ND TIME */
     pt_set(&q.t[1], P_ITYPE, 200);                 /* an INSERT type past the list: clamped */
     proj_apply(&q, 1);
     ok = trk[1].p[P_ITYPE] == TP[P_ITYPE].max && trk[1].lock[5].step == LOCK_FREE &&
          trk[1].lock[6].step == LOCK_FREE && trk[1].lock[8].step == LOCK_FREE && trk[1].lock[7].step == 4 &&
          trk[1].lock[7].val == 127 && lock_find(&trk[1], 2, P_ED_FLT, 0) >= 0 &&
-         step_fill(&trk[1], 4) == FC_FILL && step_fill(&trk[1], 5) == FC_NOFILL && trk[1].fill[1] == 0x09;
-    bad += check("apply: INSERT 200 -> the last type, a lock on LEN / step 64 / param 200 is freed, LEVEL 999 -> 127, condition 3 -> normal", ok);
+         step_fill(&trk[1], 4) == FC_FILL && step_fill(&trk[1], 5) == FC_NOFILL && trk[1].fill[1] == 0xF9;
+    bad += check("apply: INSERT 200 -> the last type, a lock on LEN / step 64 / param 200 is freed, LEVEL 999 -> 127, condition 3: 2ND TIME", ok);
 
     q2 = q;
     bad += check("2.6 SAVE > PROJECT > ERASE: an object of no bytes is no project (an empty slot, older SLOOP too)",

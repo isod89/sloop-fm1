@@ -4,6 +4,7 @@
  * still sounds may take its own voice (as on a drum machine). Exit status: the kits that fail */
 #define FELUCCA_ARRANGER 1
 #define main hostsim_main
+#define DS_KITS_PLAIN          /* (the kits as designed too: DS_KITS) */
 #include "hostsim.c"
 #undef main
 #define PROJ_HOST 1

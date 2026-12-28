@@ -56,7 +56,7 @@ after an engine change.
 | 6 STEP_GET | index 0..NSTEP−1 | index, n (0..4 notes), note0..note3, time (0 NOTE, 1 TIE, 2 REST), flags (1 accent, 2 slide), vel, then (v5) lvl, hi, rat |
 | 7 STEP_SET | index, n, note0..3, time, flags, vel [, lvl, hi, rat (v5)] | same as STEP_GET (after the write). Without the v5 bytes the step's levels and ratchets become 0 |
 | 8 PRESET | engine, preset | engine, preset (applies the preset: sound, sends, arp; never the pattern, the mix or the key: `LEVEL PAN MUTE`, `LEN DIV SWG GATE`, `ROOT SCL QNT CHORD` stay) |
-| 9 PROJECT | op (0 load, 1 save, 2 query), slot 0..3 | op, slot, used (1/0). Save writes flash: allow ~2 s |
+| 9 PROJECT | op (0 load, 1 save, 2 query), slot 0..3 (SPOOL: 0..7) | op, slot, used (1/0). Save writes flash: allow ~2 s |
 
 The local Studio build may append status `1` to a PROJECT reply when playback
 prevents a load/save. No operation occurred; stop playback and try again.
@@ -105,7 +105,7 @@ An absent status byte retains the original reply format.
 | cmd (v8) | Request args | Reply args |
 | --- | --- | --- |
 | 41 FILL_GET | track | track, then the track's 16 condition bytes as stored (2 bits per step, step i in byte i / 4 at bits 2 (i mod 4)..+1), **pack7** (19 bytes on the wire) |
-| 42 FILL_SET | track, step, cond (0 normal, 1 fill only, 2 no fill; 3 = 0) | track, step, cond (as stored) |
+| 42 FILL_SET | track, step, cond (0 normal, 1 fill only, 2 no fill; 3: SLOOP 0, SPOOL the 2nd time, every other pass) | track, step, cond (as stored) |
 
 | cmd (v9) | Request args | Reply args |
 | --- | --- | --- |
@@ -188,7 +188,11 @@ the byte after `sel` (format 5 unchanged; 0 in older projects). SLOOP 2.4 had gr
 VLEAD and the others before it). SLOOP 2.6 adds ten track parameters just before P_E0 (ids 53..62: the INSERT's TYPE, A, B,
 C, MIX; ANALOG's filter FTYPE; ESYNC; LFO 2's LSYNC, LTRIG, LPOL): P_COUNT 71, P_E0 63; and twelve globals (ids 33..44: CH1, CH2,
 CH3, OTHER for GLO > MIDI; SRC, LEVEL, TONE, MOVE, RATE, WHEN, DUCK for GLO > TEXTURE; BEND for GLO > MIDI 2):
-G_COUNT 45. An editor reads both from `INFO` and maps a patch file by its own count (61 or 71 values; `pCount`,
+G_COUNT 45 (2.7 and 2.8 go on to 50). **SPOOL 1.0** adds 22 more, G_COUNT 72: 50..53 TAPE, TOREV, THROW, MUTE (FX > DUB);
+54..57 ROOM, LOW, DIRT, MIC (FX > CHURCH); 58, 59 AIR, WIDTH; 60 CLICK (the metronome's level, a setting of the FM-1);
+61..64 LATE1..3, HUMAN (GLO > FEEL); 65, 66 GLUE, MORPH (FX > SPACE); 67 TEMPR (GLO > TUNING); 68..71 SLOT, BARS, AS, BOUNC
+(SAVE > BOUNCE, not kept in a project, and BOUNC acts only from the FM-1's own knob). P_COUNT stays 71; the INSERT's
+TYPE goes on to 12 (9 SUB, 10 DRONE, 11 SMASH, 12 TAPE). At their defaults all of them are off. An editor reads both from `INFO` and maps a patch file by its own count (61 or 71 values; `pCount`,
 `pE0` in the file). User preset records of 61 values load with the new parameters at their defaults. Backup object
 10 holds the MIDI LEARN map and the GLO > MIDI settings (40 bytes; listed only when not the default).
 
@@ -276,7 +280,7 @@ G_COUNT 45. An editor reads both from `INFO` and maps a patch file by its own co
 `INFO` ends with 6. Objects: **0** the working project (a `project_t`, as the autosave), **1** the settings
 (`persist_t`: colours, low cut, zoom, the panel calibration, the song order, the lights word: lights, SYNC,
 the REC screen's mode and start, USB AUDIO and, since 2.4, MIDI OUT = SEQ (bit 14) and IN = CLOCK (bit 15)),
-**2..5** the projects 1..4 (song sections A..D; length 0 = empty), **6..7** the user preset banks (`up_bank_t`,
+**2..5** the projects 1..4 (song sections A..D; length 0 = empty), **12..15** (SPOOL) sections E..H, the same, **6..7** the user preset banks (`up_bank_t`,
 16 records each; 0 = empty), **32..35** the user sample slots USR1..4 (35: SLOOP 2.4) (header + ADPCM data, as in flash; 0 =
 empty). Numbers are 5 × 7 bit (u35, LSB first); data is pack7.
 
@@ -296,10 +300,16 @@ firmware, date, objects: [{id, len, crc, data (base64)}]}`; it is checked (lengt
 written.
 
 **The song order (SLOOP 2.5, the editor's Song page)** is bytes 48..83 of the settings object: `arr_config_t`
-(`firmware/src/arranger.h`): count (1..16), loop (0/1), 2 reserved, then 16 × {section 0..3 = A..D, bars
+(`firmware/src/arranger.h`): count (1..16), loop (0/1), 2 reserved, then 16 × {section 0..3 = A..D (SPOOL: 0..7 = A..H), bars
 1..64}; bytes 0..3 are the magic "PER3" (0x50455233, little-endian). The editor reads object 1 (BK_LIST, BK_GET),
 changes those 36 bytes only and writes it back (BK_PUT). The commit answers rc 2 for an invalid order and,
 since 2.5, rc 3 while the song plays if the order changed (as the SONG screen saves only when stopped).
+
+**A bounced loop (SPOOL)** is a sample slot like any other, with two spare header fields used: `rsv` the bars it lasts (1..8)
+and `rsv2[0]` its BPM. GLO > TEXTURE plays such a slot in time, following the tempo. Both are 0 in every other slot; an editor
+that writes a slot leaves them 0, and one that copies a slot keeps them.
+
+**A step's CHANCE (SPOOL)** is a parameter lock (v7) on `P_APROB` (22), 0..127; a synth or a drum step without one always plays.
 
 ## v7: step nudge and parameter locks (SLOOP 2.4)
 
@@ -454,7 +464,7 @@ and every reply is `op` followed by the live state. Each op runs the code of the
 | 6 | track, note (drums: lane 0..15), level (0 NORM, 1 GHOST, 2 SOFT, 3 HARD), down 1 / up 0 | ROLL, as ARP + key (`seq.c roll_start`): the note repeats at GLO's ROLL rate while held (recorded with REC on). The page's rolls use the key 0x80 + note, so letting go of ARP on the FM-1 does not end them; up does |
 | 7 | track, note (drums: lane), down / up | ERASE, as EDIT + key: playing, the steps it passes; stopped, every step (`erase_now`, one undo) |
 | 8 | track, tool (0 shift, 1 length, 2 transpose), 1 up / 0 down | the pattern, as EDIT + KNOB 1..3 (`pattern_rotate`, `pattern_length` ×2 / ½, `pattern_transpose`): each one undo |
-| 9 | n, then n sections 0..3 (n ≤ 8; 0: the chain stops) | a chain, as SAVE + several keys (`chain_release`): the first is asked for the next bar, each plays its bars, looped. Only while playing; an empty section refuses it |
+| 9 | n, then n sections 0..3 (SPOOL: 0..7) (n ≤ 8; 0: the chain stops) | a chain, as SAVE + several keys (`chain_release`): the first is asked for the next bar, each plays its bars, looped. Only while playing; an empty section refuses it |
 | 10 | bits (1 the reverb, 2 the echo; 0 let go) | THROW, as FX + OCT− / OCT+ (`thr_ed`, with the FM-1's own) |
 | 11 | 0..126, or 127 | the master level from the page; 127, or turning the MASTER knob, gives it back to the knob (`ed_master`, main.c) |
 | 12 | lane, TUNE + 8 (0..15), DECAY + 4 (0..7) | a drum sound's TUNE and DECAY, as the DRUMS screen's SOUND page |
@@ -467,7 +477,9 @@ entry's bars, the sections stored (bit per section), then per track its step, it
 (8 log2 |peak|: 48 = −54 dB, 128 = +6 dB, 0 silent, as the TRACKS meters), the master (0: the knob, else the page's
 level + 1), the THROWs (bits), and the 16 drum sounds' TUNE + 8 | DECAY + 4 << 4. Requests that toggle (op 2's mute, solo,
 fill bar…) are sent once, never repeated on a timeout. The notes are not SysEx: the page plays them as MIDI notes on
-the tracks' channels (GLO > MIDI; OTHER = SEL: a free channel on the selected track; DR MAP for the drums). A device
+the tracks' channels (GLO > MIDI; OTHER = SEL: a free channel on the selected track; DR MAP for the drums). **SPOOL** adds one byte at
+the end (51 in all): the stored sections E..H, bits 0..3; and to op 2's layer 7 the keys 9..12 (play E..H) and 15 (the next
+section key stores there). A device
 before 2.7 does not answer `LIVE`: the page keeps its mixer and keys (TRACK_MIX, TRACK_PARAM, SET, notes).
 
 ## Notes for the editor

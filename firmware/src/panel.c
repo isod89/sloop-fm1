@@ -87,6 +87,7 @@ static uint8_t lights_min;                     /* GLO > SYSTEM > IN (G_ROUTE): 0
 #define MIDI_SET_DEF {1, 2, 3, 10, 0, 2, 0, 0, 0, 0}   /* CH1 CH2 CH3, drums, OTHER, (2.6) BEND, (2.7) FX CH, DR MAP, REMOTE,
                                                      * CLK OUT */
 static uint8_t midi_set[10] = MIDI_SET_DEF;
+static uint8_t click_x;                         /* GLO > DRUMS > CLICK, ^ CLICK_DEF (0: as it comes; project.c midi_part) */
 static uint8_t fxfade;                          /* (2.7.2) FX layer SELECT (FX held): the punch-in FX fade, 0..15 (punch.c);
                                                  * a setting of the FM-1, mirrored in song.g[G_FXFADE], kept in BEND's byte */
 static const uint16_t LIGHTS_NS[LIGHTS_N] = {0u, 500u, 1000u, 2000u};   /* the backlight pulse a frame (ns): a lit
@@ -103,7 +104,7 @@ static uint8_t drum_preview;                    /* menu DRUM PREVIEW (2.7.1): 1 
                                                  * default): silent, for live (ui_studio.c). Kept in the MIDI part (project.c) */
 UI_SMALL static uint32_t lights_word(void)
 {
-    return (uint32_t)lights_lvl | (uint32_t)lights_keys << 4 | (uint32_t)(lights_notes != 0u) << 8 |
+    return (uint32_t)lights_lvl | (uint32_t)lights_keys << 4 | (uint32_t)(pages_main != 0u) << 7 | (uint32_t)(lights_notes != 0u) << 8 |
            (uint32_t)(rec_tempo != 0u) << 9 | (uint32_t)(rec_count != 0u) << 10 | (uint32_t)(usb_full != 0u) << 11 |
            (uint32_t)(lights_sync % 3u) << 12 | (uint32_t)(lights_mout != 0u) << 14 | (uint32_t)(lights_min == 1u) << 15 |
            (uint32_t)(usb_serial != 0u) << 16 | (uint32_t)(vis_style % 12u) << 17 |
@@ -117,7 +118,8 @@ UI_SMALL static uint32_t lights_word(void)
 UI_SMALL static void lights_from_word(uint32_t w)
 {
     lights_lvl = (uint8_t)((w & 15u) < LIGHTS_N ? (w & 15u) : LIGHTS_OFF);
-    lights_keys = (uint8_t)(((w >> 4) & 15u) < KEYS_N ? ((w >> 4) & 15u) : KEYS_OFF);
+    lights_keys = (uint8_t)(((w >> 4) & 7u) < KEYS_N ? ((w >> 4) & 7u) : KEYS_OFF);
+    pages_main = (uint8_t)((w >> 7) & 1u);      /* menu PAGES (SLOOP reads KEYS OFF with it) */
     lights_notes = (uint8_t)((w >> 8) & 1u);
     rec_tempo = (uint8_t)((w >> 9) & 1u);       /* the REC screen: MODE, START (seq.c) */
     rec_count = (uint8_t)((w >> 10) & 1u);

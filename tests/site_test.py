@@ -55,7 +55,7 @@ try:
     path = lambda f: (app / f / "index.html") if f.endswith("/") else (app / f)   # noqa: E731
     check("sw.js: stamped with the version", 'const STAMP = "9.9-' in sw and "/*" + "FILES*/" not in sw)
     check("sw.js keeps the installer, the editor, its font, the firmware",
-          {"installer/", "editor/", "editor/fukiai.ttf", "../firmware/sloop-9.9.fwsc"} <= set(files))
+          {"installer/", "editor/", "editor/fukiai.ttf", "../firmware/spool-9.9.fwsc"} <= set(files))
     check("sw.js: every file it keeps is in the site", all(path(f).is_file() for f in files))
     m = json.loads((app / "sloop.webmanifest").read_text(encoding="utf-8"))
     check("manifest: standalone, starts at the editor, icons 192 and 512 (+ maskable)",

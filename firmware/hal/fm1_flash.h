@@ -38,14 +38,14 @@ static inline void *fl_far(void *p) { void *volatile q = p; return q; }
 #define FL_XIP(off)     FM1_XIP(off)              /* fm1_xip.h */
 #define FL_DATA_LO      0x00097000u                /* Felucca main store */
 #define FL_DATA_HI      0x000E0000u
-#define FL_GLOB_LO      0x000FC000u                /* Felucca superblock / globals */
+#define FL_GLOB_LO      0x000FB000u                /* the sections' ninth sector (storage.c), then the globals */
 #define FL_GLOB_HI      0x000FF000u
 #define FL_OTA_LO       0x000E0000u                /* M-UPGRADE loader staging, ota.c */
 #define FL_OTA_HI       0x000E5000u
 #define FL_FM6_LO       0x000E5000u                /* the FM6 patch bank (fm6_bank.c), A / B sectors; SLOOP 2.4 */
 #define FL_FM6_HI       0x000E7000u
 #define FL_USR4_LO      0x000E7000u                /* the user sample slot USR4 (eng_sample.c), 80 KiB; SLOOP 2.4 */
-#define FL_USR4_HI      0x000FB000u                /* (0xFB000..0xFBFFF stays free) */
+#define FL_USR4_HI      0x000FB000u                /* (0xFB000: FL_GLOB) */
 /* [off, off + n) inside [lo, hi), without wrapping: off + n can overflow, and
  * the 1 MiB part ignores the high address bits, so a wrapped range lands low. */
 #define FL_IN(off, n, lo, hi) ((uint32_t)(off) >= (lo) && (uint32_t)(off) <= (hi) && \

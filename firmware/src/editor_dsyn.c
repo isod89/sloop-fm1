@@ -51,25 +51,28 @@ UI_SMALL static int ed_dsyn_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
             return 0;
         ed_b(DS_NKITS); ed_b(DSU_N); ed_b(!dsu_dirty);
         for (i = 0; i < DS_NKITS; i++)
-            ed_str(DS_KITS[i].name, 8);
+            ed_str(DS_NAMES[i], 8);
         for (i = 0; i < DSU_N; i++) {
             ed_dsyn_name(dsu.k[i].name);
             ed_b(dsu.k[i].src);
         }
         return 1;
     case ED_DSYN_GET: {
-        const dsnd_t *s = 0;
+        int s = 0;
         uint32_t w = n == 1u ? a[0] : 127u, crush = 0, src = 0;
         char nm[8] = {0};
         if (w < DS_NKITS) {
-            s = DS_KITS[w].s;
-            crush = DS_KITS[w].crush;
+            s = 1;
+            crush = DS_CRUSH[w];
             src = w;
-            for (i = 0; i < 8u && DS_KITS[w].name[i]; i++)
-                nm[i] = DS_KITS[w].name[i];
+            for (i = 0; i < 8u && DS_NAMES[w][i]; i++)
+                nm[i] = DS_NAMES[w][i];
+            for (i = 0; i < DS_LANES; i++)
+                ds_get(w, i, (dsnd_t *)(b + 2u + i * sizeof(dsnd_t)));   /* (bytes only) */
         } else if (w >= ED_DSYN_USER && w < ED_DSYN_USER + DSU_N) {
             const dsu_kit_t *u = &dsu.k[w - ED_DSYN_USER];
-            s = u->s;
+            s = 1;
+            memcpy(b + 2, u->s, DS_LANES * sizeof(dsnd_t));
             crush = u->crush;
             src = u->src;
             memcpy(nm, u->name, 8);
@@ -79,7 +82,6 @@ UI_SMALL static int ed_dsyn_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
             ed_dsyn_name(nm);
             b[0] = (uint8_t)crush;                         /* (one pack7 stream: crush, src, the sounds) */
             b[1] = (uint8_t)src;
-            memcpy(b + 2, s, DS_LANES * sizeof(dsnd_t));
             ed_pack7(b, sizeof b);
         }
         return 1;

@@ -4,7 +4,7 @@ static uint32_t arrangement_ready(void)
 {
     uint32_t i, ready = 0;
     for (i = 0; i < ARR_SCENES; i++)
-        if (proj_ok(&proj_slot[i])) ready |= 1u << i;
+        if (proj_ok(sect(i))) ready |= 1u << i;
     return ready;
 }
 
@@ -12,7 +12,7 @@ static uint32_t arrangement_ready(void)
  * chain (seq.c chain_*) plays each of its sections this long */
 static uint32_t section_bars(uint32_t s)
 {
-    const project_t *p = &proj_slot[s & 3u];
+    const project_t *p = sect(s);
     uint32_t k, bars = 1;
     if (!proj_ok(p))
         return 1;
@@ -28,6 +28,38 @@ static uint32_t section_bars(uint32_t s)
 /* Called only at an audio-block boundary, after validation of all slots at
  * start. The song keeps one tempo and global FX across every section (only the drum
  * level and reverb come from it). */
+/* MORPH (fx.c): what every track sounds like now, and, the new section applied, which of it has to glide */
+static int8_t mo_was[NTRK][P_COUNT];
+UI_SMALL static void morph_from(void)
+{
+    uint32_t i, k;
+    for (k = 0; k < NTRK; k++) {
+        int16_t sv[MO_N];
+        int32_t q = morph_in(&trk[k], sv);              /* (one still on its way: from where it is) */
+        for (i = 0; i < P_COUNT; i++)
+            mo_was[k][i] = (int8_t)trk[k].p[i];
+        morph_out(&trk[k], sv, q);
+    }
+}
+UI_SMALL static void morph_to(void)
+{
+    uint32_t i, k;
+    mo.left = mo.len = song.playing && song.g[G_MORPH] ? (4u * BEAT_U) << (song.g[G_MORPH] - 1) : 0u;
+    for (k = 0; k < NTRK; k++) {
+        const track_t *t = &trk[k];
+        int ty = mo_was[k][P_ITYPE] == t->p[P_ITYPE];
+        mo.n[k] = 0;
+        if (!mo_was[k][P_ITYPE])
+            mo_was[k][P_IMIX] = 0;                      /* (an INSERT that was off fades in) */
+        for (i = 0; i < P_COUNT && mo.n[k] < MO_N; i++)
+            if (p_lockable(i) && mo_was[k][i] != t->p[i] && !(i >= P_IA && i <= P_IC && !ty) &&
+                !(i >= P_E0 && (k == TRK_DRUM || t->engine != t->eng_req || ENGINES[t->engine]->edit[i - P_E0].names)) &&
+                (i >= P_E0 || !TP[i].names)) {
+                mo.id[k][mo.n[k]] = (uint8_t)i;
+                mo.from[k][mo.n[k]++] = mo_was[k][i];
+            }
+    }
+}
 static void arrangement_apply(uint32_t scene)
 {
     uint32_t k;
@@ -40,7 +72,32 @@ static void arrangement_apply(uint32_t scene)
         t->arp_ch[0] = t->arp_ch[1] = t->arp_ch[2] = 0;
         t->rskip_lanes = 0;
     }
-    proj_apply(&proj_slot[scene], 0);
+    morph_from();
+    proj_apply(sect(scene), 0);
+    morph_to();
+    trk_sec_all(scene + 1u);
+    sync_reload = 1;
+    ui.force = 1;
+}
+
+/* SPOOL, a track pick (SAVE held + KNOB 1..4): track k plays the pattern it has in section s (the steps with their
+ * locks, LEN DIV SWING GATE), with the sound and the mix it has now; it joins on the beat grid, so its bar 3 falls on
+ * the loop's bar 3. The section is a valid one (the UI checked it). From the audio ISR on a bar, or with the IRQ off */
+static void pattern_from(uint32_t k, uint32_t s)
+{
+    track_t *t = &trk[k];
+    const proj_trk_t *q = &sect(s)->t[k];
+    uint32_t i;
+    seq_release(t);
+    locks_restore(t);
+    for (i = P_SLEN; i <= P_SGATE; i++)
+        t->p[i] = (int16_t)clamp(q->p[i], TP[i].min, TP[i].max);
+    proj_pattern(t, q, k, t->eng_req);
+    t->seq_abs = t->rskip_abs = SEQ_NONE;          /* (the step the grid is in plays from the new pattern) */
+    t->rskip_n = t->rh_n = 0;
+    t->rskip_lanes = 0;
+    song.rec &= (uint8_t)~(1u << k);               /* (a take does not run on into another pattern) */
+    trk_sec[k] = (uint8_t)(s + 1u);
     sync_reload = 1;
     ui.force = 1;
 }

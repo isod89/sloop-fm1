@@ -1,0 +1,46 @@
+# Builds the FM-1 package (build/felucca.fwsc) on Linux x86-64, the only system JieLi's compiler runs on, then runs every
+# test, the ones that need the device's compiler or Node.js too. The package is kept as a file of the run: nothing is
+# released or installed by itself.
+name: Build SPOOL
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/dub-and-drone]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      JIELI_DOCKER: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Python packages
+        run: pip install pillow numpy scipy mido
+      - name: JieLi's compiler
+        run: sh tools/get_toolchain.sh "$HOME/.jieli"
+      - name: JieLi's SDK (three files of it; build.py checks their SHA-256)
+        run: git clone --quiet --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git "$HOME/fw-AC79_AIoT_SDK"
+      - name: Build
+        run: |
+          export JIELI_TOOLCHAIN="$HOME/.jieli/toolchain" AC79_SDK="$HOME/fw-AC79_AIoT_SDK"
+          ./build.sh 2>&1 | tee build.log
+          sha256sum build/felucca.fwsc | tee -a build.log
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spool-fm1
+          path: |
+            build/felucca.fwsc
+            build.log
+      - name: Tests
+        run: |
+          export JIELI_TOOLCHAIN="$HOME/.jieli/toolchain" AC79_SDK="$HOME/fw-AC79_AIoT_SDK"
+          sh tests/run_tests.sh

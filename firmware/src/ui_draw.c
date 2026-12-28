@@ -345,7 +345,9 @@ UI_SMALL static void graph_roll(const track_t *t, uint16_t c)
     }
     if (ui.sheet) {                                     /* OCT+ held: the note's sheet */
         char nu[8];
-        const char *val[6] = {cs->flags & SF_SLIDE ? "ON" : "OFF", nu, FILL_N[step_fill(t, ui.cursor) % 3u], "", "", ""};
+        char cb[8];
+        const char *val[SH_N] = {cs->flags & SF_SLIDE ? "ON" : "OFF", nu, FILL_N[step_fill(t, ui.cursor)], cb, "", "", ""};
+        chance_text(cb, t, ui.cursor);
         fmt_int(nu, t->micro[ui.cursor]);
         if (t->micro[ui.cursor] > 0) { nu[0] = '+'; fmt_int(nu + 1, t->micro[ui.cursor]); }
         sheet_bar(H_GRAPH - 16, SHEET_N, val, ui.sheet - 1u, TE_DIM[song.sel & 3u]);
@@ -419,7 +421,7 @@ UI_SMALL static uint32_t str_hash(uint32_t h, const char *s)
 /* a page drawn with its values large (graph_big) */
 UI_SMALL static int big_page(const page_t *pg)            /* (2.6: the INSERT pages too: their middle stayed empty) */
 {
-    return (pg->graph == GR_NONE || pg->graph == GR_INS) && pg->scope != SC_SONG && pg->scope != SC_DRUM;
+    return (pg->graph == GR_NONE || pg->graph == GR_INS || pg->graph == GR_PATCH) && pg->scope != SC_SONG && pg->scope != SC_DRUM;
 }
 UI_SMALL static uint32_t graph_signature(void)
 {
@@ -444,13 +446,13 @@ UI_SMALL static uint32_t graph_signature(void)
     if (pg->graph == GR_SLCR && t->p[P_SLCR])        /* the SLICER's step playing */
         h ^= (sl[song.sel].idx + 1u) * 2654435761u;
     if (pg->graph == GR_SLOTS)                       /* (a checksum over each slot) */
-        for (i = 0; i < 4u; i++)
+        for (i = 0; i < 8u; i++)
             h ^= (uint32_t)project_used(i) << (20u + i);
     if (pg->graph == GR_STEPS || pg->graph == GR_ROLL) {
         uint32_t ph = song.playing ? t->seq_idx : 0xFFFFu;
         if (pg->graph == GR_ROLL)                    /* (2.7.2 NOTES: the note under edit, the zoom, the sheet) */
             h ^= ui.note_k * 104729u + ui.zoom * 7u + ui.sheet * 977u + (uint32_t)t->micro[ui.cursor] * 31337u +
-                 step_fill(t, ui.cursor) * 3u + last_note * 65537u;
+                 step_fill(t, ui.cursor) * 3u + step_chance(t, ui.cursor) * 59u + last_note * 65537u;
         h ^= steps_hash(t) + ph * 31u + ui.cursor * 7919u;
     }
     return h;
@@ -503,20 +505,17 @@ UI_SMALL static void graph_user(void)
     }
 }
 
-/* the sections A..D (the four slots): used / empty, the selected one in white */
+/* the sections A..H, in two columns: used / empty, the selected one in white */
 UI_SMALL static void graph_slots(void)
 {
     uint32_t i;
-    for (i = 0; i < 4u; i++) {
-        int32_t y = 8 + (int32_t)i * 26;
-        char b[4];
+    for (i = 0; i < 8u; i++) {
+        int32_t y = 8 + (int32_t)(i & 3u) * 26, x = i & 4u ? 120 : 0;
         int sel = (int32_t)i + 1 == song.g[G_SLOT];
-        b[0] = (char)('A' + i);
-        b[1] = 0;
         if (sel)
-            cv_rect(4, y + 6, 3, 3, C_WHITE);
-        cv_text(14, y, &FONT_S, b, sel ? C_WHITE : C_GRAY);
-        cv_text(40, y, &FONT_S, project_used(i) ? "USED" : "EMPTY", project_used(i) ? (sel ? C_WHITE : C_HI) : C_DIM);
+            cv_rect(x + 4, y + 6, 3, 3, C_WHITE);
+        cv_text(x + 14, y, &FONT_S, N_SECT[i], sel ? C_WHITE : C_GRAY);
+        cv_text(x + 40, y, &FONT_S, project_used(i) ? "USED" : "EMPTY", project_used(i) ? (sel ? C_WHITE : C_HI) : C_DIM);
     }
 }
 
@@ -855,7 +854,7 @@ UI_SMALL static void draw_foot(void)
         str_cpy(ti, "HOME", sizeof ti);
     } else {                                           /* page title + number in its family: "ENV DEST 2/2" */
         uint32_t n, k = page_pos(&n);
-        const char *pt = pg->scope == SC_ENGINE ? e->page_title[pg->id[0] != P_E0] : 0;   /* EDIT: the engine's */
+        const char *pt = pg->scope == SC_ENGINE && pg->graph != GR_PATCH ? e->page_title[pg->id[0] != P_E0] : 0;   /* EDIT: the engine's */
         str_cpy(ti, pt ? pt : pg->title, 10);
         if (n > 1) {
             str_cpy(ti + str_len(ti), " ", 4);
@@ -962,6 +961,14 @@ UI_SMALL static void draw_columns(void)
         draw_column(1, "ENG", ENGINES[TSEL->eng_req]->name, "", VAL(1u), -1, engine_icon(ENGINES[TSEL->eng_req]->name));
         draw_column(2, "", "", "", C_HI, -1, ICON_AUTO);
         draw_column(3, "FAV", fav_has(fav_key()) ? "ON" : "--", "", VAL(3u), -1, ICON_NONE);   /* (2.7) KNOB 4 */
+        return;
+    }
+    if (cur_page()->graph == GR_PATCH) {                 /* FM6's patch (ui_studio.c); a * by STORE: edited, not stored */
+        static const char *const L[4] = {"OP", "SET", "VALUE", "STORE"};
+        char v[4][12];
+        patch_text(v);
+        for (c = 0; c < 4u; c++)
+            draw_column(c, L[c], v[c], c == 3u && (fm6_edited >> song.sel & 1u) ? "*" : "", VAL(c), -1, ICON_AUTO);
         return;
     }
     if (cur_page()->graph == GR_USER) {                  /* SLOT, then three GO buttons */

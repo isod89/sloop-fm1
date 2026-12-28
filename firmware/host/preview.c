@@ -49,6 +49,7 @@ void preview_init(void)
         steps_clear(&trk[k]);
     }
     dsu_defaults();
+    tables_init();
     fm6_init();
 }
 uint8_t *preview_buffer(void) { return transfer; }

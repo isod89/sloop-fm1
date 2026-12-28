@@ -105,8 +105,26 @@ enum {                          /* global parameters */
                                  * while SYNC is INT (seq.c clkout_block; a setting of the FM-1, kept in DR MAP's byte) */
     G_FXFADE,                   /* SLOOP 2.7.2, the FX layer (FX held), SELECT: how fast a punch-in FX fades in and out, 0 (instant, as
                                  * before) .. 15 (punch.c; a setting of the FM-1, kept in BEND's byte) */
+    /* the dub and drone set (space.c), in a project (project.c space_put); each default: the mix as without it, bit for bit */
+    G_DTAPE,                    /* FX > DUB: the delay as a tape echo: glide, wow, saturation, runaway FDBK (0: the clean delay) */
+    G_DREV,                     /* .. how much of the echo goes on into the reverb */
+    G_THROW,                    /* .. the THROWs (FX + OCT- / OCT+): 0 every track, 1 the selected track only */
+    G_DCUT,                     /* .. MUTE: 0 cuts a track, 1 (DUB) cuts it dry and leaves its echo and reverb sends */
+    G_RTYPE,                    /* FX > CHURCH: the reverb's room, 0 HALL (as before), 1 CHURCH, 2 SPRING */
+    G_RLOW, G_RDIRT, G_RMIC,    /* .. what plays into the church: + an octave down, + distorted; the mic, near .. far */
+    G_AIR,                      /* FX > SPACE: every track but the selected one steps back (level, tone, reverb) */
+    G_WIDTH,                    /* .. the stereo width of the mix, -64 mono .. 0 as it is .. 63 twice as wide */
+    G_CLICK,                    /* the metronome's level, 0 .. 31: a setting of the FM-1 (panel.c click_x) */
+    /* SPOOL, FEEL: how late each part plays, -8 (early) .. 7 (late) in 1/128 beats, and how human every track is; a
+     * project and its sections keep them (project.c feel_put), with each drum sound's own LATE and SWING */
+    G_LATE1, G_LATE2, G_LATE3, G_HUMAN,
+    G_GLUE,                     /* SPOOL, FX > SPACE: the whole mix through one compressor and a soft clip (fx.c glue_process) */
+    G_MORPH,                    /* .. how long a new section takes to arrive: 0 at once, 1 .. 32 bars (fx.c morph_*) */
+    G_TEMPER,                   /* GLO > TUNING: 0 EQUAL, 1 PURE to the track's ROOT, 2 LOOSE (voice.c temper) */
+    G_BSLOT, G_BBARS, G_BAS, G_BGO,     /* SAVE > BOUNCE (bounce.c): the slot, 1 2 4 8 bars, as what, GO; not kept */
     G_COUNT
 };
+#define CLICK_DEF 20              /* G_CLICK as it comes: half the metronome 2.8.5 had */
 
 /* ----------------------------------------------------------- voices --- */
 typedef struct {
@@ -229,7 +247,7 @@ typedef struct {                 /* a lock: on step `step` the track's p[param] 
 } plock_t;
 #define LOCK_FREE 0xFFu
 /* a step's condition (SLOOP 2.4 fill, GLO + key 9 / 10): plays always, only during a fill, never during one */
-enum { FC_NORM, FC_FILL, FC_NOFILL };     /* (3: as FC_NORM) */
+enum { FC_NORM, FC_FILL, FC_NOFILL, FC_2ND, FC_N };   /* (FC_2ND, SPOOL: every second time round; before, 3 was FC_NORM) */
 
 typedef struct track {
     int16_t p[P_COUNT];
@@ -311,6 +329,9 @@ typedef struct track {
     int32_t peak;
     int32_t dist_hp, dist_lp1, dist_lp2;   /* DIST insert state (fx.c) */
     int32_t att;                 /* mute / solo fade: attenuation, Q15 (0 = heard; fx.c mix_part, drums_mix) */
+    int32_t att_s;               /* .. of its echo and reverb sends: as att, but open under a MUTE with G_DCUT DUB */
+    int32_t air, air_lp;         /* G_AIR: how far it has stepped back now, Q15; its darkening's state (fx.c) */
+    int32_t thr_r, thr_d;        /* the THROWs' glide on this track's sends, Q15 (fx.c mix_block) */
     uint8_t dist_on;             /* DIST was on in the last block (its states restart when it comes on) */
     uint8_t tail;                /* blocks to mix after the last voice (the DIST / INSERT tail) */
     uint8_t ins_run;             /* 2.6: the INSERT runs (or fades out) (fx.c track_insert) */
@@ -392,6 +413,8 @@ static volatile uint8_t ed_master;
 static volatile uint16_t ed_master_k = 0xFFFFu;
 static int32_t thr_rev, thr_dly;
 static inline int32_t send_thr(int32_t s, int32_t g) { return g ? s + (((127 * 258 - s) * g) >> 15) : s; }   /* s 0..32766 */
+/* the DRUMS screen's SENDS page: a bit per sound that stays out of the echo / the reverb (0: all go, as before) */
+static uint16_t drum_noecho, drum_norev;
 #define TSEL (&trk[song.sel])    /* the selected track */
 #define TDRUM (&trk[TRK_DRUM])
 static int is_drum(const track_t *t) { return t == TDRUM; }
@@ -400,6 +423,12 @@ static int trk_silent(const track_t *t)
 {
     uint32_t i = (uint32_t)(t - trk);
     return t->p[P_MUTE] || (song.solo && !((song.solo >> i) & 1u));
+}
+/* .. and its echo and reverb sends too: not under a MUTE with FX > DUB > MUTE = DUB (it plays on, into them alone) */
+static int trk_shut(const track_t *t)
+{
+    uint32_t i = (uint32_t)(t - trk);
+    return (t->p[P_MUTE] && !song.g[G_DCUT]) || (song.solo && !((song.solo >> i) & 1u));
 }
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")   /* slot store before the index update */
 static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIMER5 ISR in main.c) */

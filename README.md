@@ -1,3 +1,16 @@
+<p align="center"><img src="assets/logo/spool-logo.svg" alt="SPOOL" width="420"></p>
+
+<p align="center"><b>Dub and drone for the M-VAVE FM-1.</b><br>
+SLOOP 2.8.5 with a playable tape echo, rooms to reamp into, self-ringing drones, loose drum timing, eight sections and bounce.</p>
+
+<p align="center"><a href="SPOOL.md"><b>What is new, how to play it, how to install it</b></a></p>
+
+> **Status: not yet run on an FM-1.** Tested on a computer only. SPOOL is a modified version of [SLOOP](https://github.com/isod89/sloop-fm1) by isod89 (GPL-3.0), itself based on Felucca by Leo Kuroshita. The links, installer and releases below are SLOOP's own.
+
+Everything below is SLOOP's README. It still applies to SPOOL.
+
+---
+
 <p align="center"><img src="assets/logo/sloop-logo.png" alt="SLOOP" width="420"></p>
 
 <p align="center"><b>A live groovebox firmware for the M-VAVE FM-1 — for any style.</b><br>

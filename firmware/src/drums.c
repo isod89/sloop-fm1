@@ -26,9 +26,7 @@
 #define DRUM_PAIR (DRUM_USR + SMP_USER_SLOTS)   /* USR3+4: one kit in two slots (the editor splits it), ~15 s */
 #define DRUM_SYN (DRUM_PAIR + 1u)                /* SLOOP 2.5: SYN1..SYN4, your synthesised kits (drum_synth.c dsu) */
 #define DRUM_KITS (DRUM_SYN + DSU_N)
-static const char *const DRUM_KIT_NAMES[] = {"ACOUSTIC", "DEEP", "TIGHT", "BRIGHT", "DUST", DS_KIT_NAME_LIST,
-                                             "USR1", "USR2", "USR3", "USR4", "USR3+4",
-                                             "SYN1", "SYN2", "SYN3", "SYN4"};
+/* (DRUM_KIT_NAMES: drum_synth.c) */
 static const char *const DRUM_KIT_STYLES[] = {"STUDIO", "SOFT", "PUNCHY", "BRIGHT", "DUSTY", DS_KIT_STYLE_LIST,
                                               "YOUR KIT", "YOUR KIT", "YOUR KIT", "YOUR KIT", "BIG KIT",
                                               "YOUR SYNTH", "YOUR SYNTH", "YOUR SYNTH", "YOUR SYNTH"};
@@ -39,7 +37,8 @@ static uint32_t drum_kit(void) { return (uint32_t)clamp(TDRUM->p[P_E0], 0, DRUM_
 static struct {
     voice_t v[NDRUM];
     uint32_t age;
-    int16_t set;                 /* SMP_SETS index of "PERC" (GM map), -1 = none */
+    int16_t set;                 /* SMP_SETS index of "PERC" (GM map) + 1, -1 = none, 0 = not looked for yet (all of
+                                  * drums zero at power-on: no start-up image of it in the flash, 1.9 KB) */
     int32_t tail;                /* declick: the last output of cut voices, decaying */
     int32_t peak;                /* largest |output| since the UI last looked (TRACKS meter) */
     uint8_t kit[NDRUM];
@@ -52,7 +51,7 @@ static struct {
     int32_t a0, a1;              /* the drum track's mute / solo attenuation over this block (fx.c), Q15, 0 = heard */
     int32_t glv, ggl, ggr;       /* (2.7) LEVEL and PAN as last mixed: a change glides (~3 ms, fx.c mix_glide) */
     uint8_t gon;
-} drums = {.set = -2};
+} drums;
 
 static int32_t ds_buf[CTL];
 
@@ -65,16 +64,20 @@ static int32_t mix_glide(int32_t from, int32_t to)
     return d <= 8 && d >= -8 ? to : from + d / 4;
 }
 
+/* AIR (FX > SPACE): a track stepped back by t->air (fx.c mix_block glides it): its level (to -9.7 dB), its reverb send */
+static inline int32_t air_lvl(const track_t *t, int32_t lvl) { return t->air ? lvl - mulq15(lvl, mulq15(t->air, 22000)) : lvl; }
+static inline int32_t air_rev(const track_t *t, int32_t r) { return t->air && r < 24000 ? r + mulq15(24000 - r, t->air) : r; }
+
 static int32_t drum_set(void)
 {
     uint32_t i;
-    if (drums.set == -2) {
+    if (!drums.set || drums.set < -1) {
         drums.set = -1;
         for (i = 0; i < SMP_NSETS; i++)
             if (str_eq(SMP_SETS[i].name, "PERC"))
-                drums.set = (int16_t)i;
+                drums.set = (int16_t)(i + 1u);
     }
-    return drums.set;
+    return drums.set > 0 ? drums.set - 1 : -1;
 }
 
 /* ------------------------------------------------------------ lanes --- */
@@ -104,6 +107,21 @@ static const uint8_t LANE_OF_GM[81 - 35 + 1] = {
 #define DRUM_DEC_MIN (-4)
 #define DRUM_DEC_MAX 3
 static int8_t drum_tune[DRUM_LANES], drum_dec[DRUM_LANES];
+/* each sound's own LEVEL (2 dB a step, +6 .. -22, then off) and PAN, on every kit; kept as TUNE and DECAY are. In the
+ * SLICER (it chops the kit as one) the pans rest, as the sound's own sends do */
+#define DRUM_LV_MIN (-12)
+#define DRUM_LV_MAX 3
+#define DRUM_PAN_MAX 7
+static int8_t drum_lv[DRUM_LANES], drum_pan[DRUM_LANES];
+static const uint16_t LANE_GAIN[16] = {0, 81, 102, 129, 162, 204, 257, 325, 408, 513, 646, 813, 1024, 1289, 1623, 2043};   /* Q10 */
+static inline int32_t lane_lvl(uint32_t l, int32_t g)   /* (a loud kit turned up more: to what a 32-bit product takes) */
+{
+    if (!drum_lv[l])
+        return g;
+    g = (int32_t)((uint32_t)g * LANE_GAIN[(drum_lv[l] - DRUM_LV_MIN) & 15] >> 10);
+    return g > 37000 ? 37000 : g;
+}
+static inline int32_t lane_pan(int32_t g, int32_t p) { return p > 0 ? g * (64 - 9 * p) >> 6 : g; }   /* the side panned away from */
 static const uint8_t DK_SMP[4] = {47, 60, 74, 87};   /* a sample's DECAY -4 .. -1: -60 dB in 60, 120, 250, 500 ms */
 #define DRUM_CLICK(n) ((n) == 76u || (n) == 77u)    /* (the click's wood block: no lane, never tuned) */
 static uint32_t lane_of_note(uint32_t note);
@@ -111,7 +129,7 @@ static int drum_tweaked(void)
 {
     uint32_t l;
     for (l = 0; l < DRUM_LANES; l++)
-        if (drum_tune[l] || drum_dec[l])
+        if (drum_tune[l] || drum_dec[l] || drum_lv[l] || drum_pan[l])
             return 1;
     return 0;
 }
@@ -207,7 +225,7 @@ static void click_render(int32_t *ml, int32_t *mr, uint32_t n)
     int32_t g;
     if (!click.env)
         return;
-    g = (int32_t)((int64_t)click.gain * song.g[G_DRLVL] / 100);
+    g = click.gain * song.g[G_CLICK] / 40 * song.g[G_CLICK] / 20;   /* (its own level, not the drums'; 0: silent) */
     for (i = 0; i < n; i++) {
         int32_t v = (int32_t)(((int64_t)sine_i(click.ph) * (click.env >> 15) >> 15) * g >> 15);
         ml[i] += v;
@@ -269,7 +287,7 @@ static void __attribute__((noinline)) drum_synth_on(uint32_t note, uint32_t vel,
     {
         uint32_t ln = lane_of_note(note);
         tweak = tweak && !DRUM_CLICK(note);
-        ds_on(&drums.ds[i], snd, crush, note, vel, tweak ? drum_tune[ln] * 16 : 0, tweak ? (uint32_t)(drum_dec[ln] + 4) : 4u);
+        ds_on(&drums.ds[i], snd, kit - DRUM_SAMPLED, crush, note, vel, tweak ? drum_tune[ln] * 16 : 0, tweak ? (uint32_t)(drum_dec[ln] + 4) : 4u);
     }
 }
 /* the editor's audition (editor_dsyn.c DSYN_PLAY): queued, played by the audio ISR (drum_audition_poll) */
@@ -316,7 +334,7 @@ static void drum_on(uint32_t note, uint32_t vel)
         if (zid < 0)
             return;                                 /* (an empty slot, or no sound on this lane) */
     } else if (kit >= DRUM_SAMPLED) {               /* synthesised kit */
-        drum_synth_on(note, vel, kit, DS_KITS[kit - DRUM_SAMPLED].s, DS_KITS[kit - DRUM_SAMPLED].crush, 1);
+        drum_synth_on(note, vel, kit, 0, DS_CRUSH[kit - DRUM_SAMPLED], 1);
         return;
     }
     if (zid < 0) {                                  /* the GM sample kit */
@@ -376,8 +394,9 @@ static void drum_on(uint32_t note, uint32_t vel)
 static inline void drums_mix(int32_t *ml, int32_t *mr, int32_t *rev, int32_t *dly, int32_t *mono, uint32_t n)
 {
     uint32_t k, i;
-    int32_t lvl = expr_gain(song.g[G_DRLVL] * 200, TRK_DRUM), send = send_thr(song.g[G_DRREV] * 258, thr_rev),
-            dsend = send_thr(song.g[G_DRDLY] * 258, thr_dly), pk = drums.peak;   /* (2.6: the THROWs) */
+    int32_t lvl = air_lvl(TDRUM, expr_gain(song.g[G_DRLVL] * 200, TRK_DRUM)), pk = drums.peak;
+    int32_t srev = air_rev(TDRUM, send_thr(song.g[G_DRREV] * 258, TDRUM->thr_r)),
+            sdly = send_thr(song.g[G_DRDLY] * 258, TDRUM->thr_d);   /* (2.6: the THROWs) */
     int32_t pan = trk[TRK_DRUM].p[P_PAN], gl = 4096 - (pan > 0 ? pan * 64 : 0), gr = 4096 + (pan < 0 ? pan * 64 : 0);
     if (!drums.gon)                                 /* (2.7) LEVEL and PAN glide, block by block (mix_glide) */
         drums.glv = lvl, drums.ggl = gl, drums.ggr = gr, drums.gon = 1;
@@ -395,13 +414,15 @@ static inline void drums_mix(int32_t *ml, int32_t *mr, int32_t *rev, int32_t *dl
     }
     for (k = 0; k < NDRUM; k++) {               /* synthesised voices: render, then as below */
         voice_t *v = &drums.v[k];
-        uint32_t m = n < CTL ? n : CTL;             /* (the mix runs in blocks of CTL) */
+        uint32_t m = n < CTL ? n : CTL, l = lane_of_note(v->note), ln = 1u << l;   /* (the mix runs in blocks of CTL) */
+        int32_t send = drum_norev & ln ? 0 : srev, dsend = drum_noecho & ln ? 0 : sdly;   /* (DRUMS > SENDS) */
+        int32_t lv = lane_lvl(l, lvl), vl = lane_pan(gl, drum_pan[l]), vr = lane_pan(gr, -drum_pan[l]);
         if (!v->active || !drums.synth[k])
             continue;
         if (!ds_render(&drums.ds[k], ds_buf, m))
             v->active = 0;
         for (i = 0; i < m; i++) {
-            int32_t s = mulq15(ds_buf[i], mulq15(lvl, 32767 - drums.a0 - (((drums.a1 - drums.a0) * (int32_t)i) >> CTL_LOG2)));
+            int32_t s = mulq15(ds_buf[i], mulq15(lv, 32767 - drums.a0 - (((drums.a1 - drums.a0) * (int32_t)i) >> CTL_LOG2)));
             s = DRUM_VOICE_FX(k, s);
             v->s[7] = s;
             if (s > pk || -s > pk)
@@ -410,8 +431,8 @@ static inline void drums_mix(int32_t *ml, int32_t *mr, int32_t *rev, int32_t *dl
                 mono[i] += s;
                 continue;
             }
-            ml[i] += (s * DRUM_VOICE_GL(k, gl)) >> 12;
-            mr[i] += (s * DRUM_VOICE_GR(k, gr)) >> 12;
+            ml[i] += (s * DRUM_VOICE_GL(k, vl)) >> 12;
+            mr[i] += (s * DRUM_VOICE_GR(k, vr)) >> 12;
             if (send)
                 rev[i] += mulq15(s, send);
             if (dsend)
@@ -429,10 +450,12 @@ static inline void drums_mix(int32_t *ml, int32_t *mr, int32_t *rev, int32_t *dl
             continue;
         z = drum_zone_of(v);
         uint32_t frac = v->ph[1], stepq = (uint32_t)v->s[5];   /* Q16 source samples per output (drum_on) */
-        int32_t g;
+        uint32_t l = lane_of_note(v->note);
+        int32_t g, send = drum_norev >> l & 1 ? 0 : srev, dsend = drum_noecho >> l & 1 ? 0 : sdly;
+        int32_t vl = lane_pan(gl, drum_pan[l]), vr = lane_pan(gr, -drum_pan[l]);
         if (!v->active)
             continue;
-        g = mulq15(lvl, v->vel * 258);
+        g = mulq15(lane_lvl(l, lvl), v->vel * 258);
         g += g * 3 >> 2;                           /* x1.75 (+5 dB): as loud as the synthesised kits */
         for (i = 0; i < n; i++) {
             int32_t s;
@@ -472,8 +495,8 @@ static inline void drums_mix(int32_t *ml, int32_t *mr, int32_t *rev, int32_t *dl
                 mono[i] += s;
                 continue;
             }
-            ml[i] += (s * DRUM_VOICE_GL(k, gl)) >> 12;
-            mr[i] += (s * DRUM_VOICE_GR(k, gr)) >> 12;
+            ml[i] += (s * DRUM_VOICE_GL(k, vl)) >> 12;
+            mr[i] += (s * DRUM_VOICE_GR(k, vr)) >> 12;
             if (send)
                 rev[i] += mulq15(s, send);
             if (dsend)

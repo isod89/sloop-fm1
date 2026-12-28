@@ -282,6 +282,8 @@ static const preset_t DRAWBAR_PRESETS[] = {
     {"ROCK ORGAN", {7, 0, 0, 0, 0, 50, 80, 2}, {0, 64, 127, 40}, 0, 0, FX(20, 0, 6, 20)},
     {"CHAPEL", {12, 0, 0, 0, 0, 10, 0, 1}, {20, 64, 127, 60}, 0, 0, FX(0, 0, 0, 50)},
     {"REGGAE ORG", {2, 0, 0, 0, 0, 60, 10, 0}, {0, 52, 0, 24}, 0, 0, FX(0, 0, 10, 15)},
+    /* SPOOL: reeds, an octave down under them (INSERT SUB) */
+    {"HARMONIUM", {10, 2, 0, -2, 0, 0, 34, 0}, {46, 64, 127, 58}, 0, 0, FX(8, 14, 0, 58), XP(P_ITYPE + 1, 9, P_IA + 1, 24, P_IMIX + 1, 90, P_LD_AMP + 1, 6)},
 };
 
 static const engine_t ENG_DRAWBAR = {

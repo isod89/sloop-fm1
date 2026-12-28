@@ -63,6 +63,7 @@ static void arrangement_save(void) {}
 static uint32_t arrangement_ready(void) { return 3; }
 static void arrangement_apply(uint32_t s) { (void)s; }
 static uint32_t section_bars(uint32_t s) { return s == 1u ? 2u : 1u; }   /* (B: two bars) */
+static void pattern_from(uint32_t k, uint32_t s) { trk_sec[k] = (uint8_t)(s + 1u); }
 static void song_backup(void) {}
 static void song_restore(void) {}
 static uint32_t sec_stores, sec_loads;
@@ -517,6 +518,9 @@ int main(int argc, char **argv)
         check(step_fill(&trk[0], 4) == FC_NOFILL, "OCT+ again: NO FILL");
         ui.force = 1; frame(); ppm("layer-steps-nofill");
         edges_btn |= BT(B_OCTUP); fm1_in.buttons |= BT(B_OCTUP); frame(); fm1_in.buttons &= ~BT(B_OCTUP); frame();
+        check(step_fill(&trk[0], 4) == FC_2ND, "OCT+ again (SPOOL): 2ND TIME");
+        ui.force = 1; frame(); ppm("layer-steps-2nd");
+        edges_btn |= BT(B_OCTUP); fm1_in.buttons |= BT(B_OCTUP); frame(); fm1_in.buttons &= ~BT(B_OCTUP); frame();
         check(step_fill(&trk[0], 4) == FC_NORM, "OCT+ again: normal");
         edges_btn |= BT(B_OCTUP); fm1_in.buttons |= BT(B_OCTUP); frame(); fm1_in.buttons &= ~BT(B_OCTUP); frame();
         encs[panel.enc[EN_K4]] = 3; frame();
@@ -922,10 +926,10 @@ int main(int argc, char **argv)
             open_family(FAM_SEQ); frame();            /* (round to STEP again: SEQ opens there, as before) */
             go_home(); frame();
             open_family(FAM_GLO); frame();
-            (void)page_pos(&n);                       /* GLO: its nine pages */
+            (void)page_pos(&n);                       /* GLO: its eleven pages (SPOOL: FEEL, TUNING) */
             go_home(); frame();
             ui.menu = (uint8_t)menu0, ui.menu_sel = (uint8_t)sel0, ui.force = 1; frame();
-            ok &= k1 == 1u && n1 == 2u && k2 == 2u && n2 == 2u && k3 == 3u && n3 == 3u && n == 9u;
+            ok &= k1 == 1u && n1 == 2u && k2 == 2u && n2 == 2u && k3 == 3u && n3 == 3u && n == 11u;
             if (!ok)
                 printf("ui:   counter: STEP %u/%u PATTERN %u/%u SONG %u/%u GLO /%u\n", k1, n1, k2, n2, k3, n3, n);
             check(ok, "page counter (2.7): as SELECT walks them: STEP 1/2, PATTERN 2/2 (SONG, its own screen, not counted)");
@@ -1221,8 +1225,12 @@ int main(int argc, char **argv)
             check(lit > 300u, "FILTER page: the graph strip shows it");
         }
         TSEL->p[P_TFLT] = 0;
-        SEL(9);
-        check(!strcmp(PT(), "REV/CHO"), "SELECT on FX: on to the last page, REV/CHO");
+        SEL(12);
+        check(!strcmp(PT(), "SPACE"), "SELECT on FX: on to the last page, SPACE");
+        SEL(-2);
+        check(!strcmp(PT(), "REV/CHO"), "SELECT on FX: back over CHURCH to REV/CHO");
+        SEL(-1);
+        check(!strcmp(PT(), "DUB"), "SELECT on FX: DUB, after DLY");
         tap(B_EDIT); SEL(-9);
         check(!strcmp(PT(), "EDIT 1"), "SELECT on EDIT: back to the first page");
         SEL(9);
@@ -1341,9 +1349,33 @@ int main(int argc, char **argv)
             encs[panel.enc[EN_K2]] = 20; frame();
             encs[panel.enc[EN_K1]] = 1; frame();
             encs[panel.enc[EN_K4]] = -3; frame();
-            check(drum_lane == 3 && drum_tune[2] == 7 && song.g[G_DRLVL] == lv0 - 3, "sound: TUNE stops at +7; KNOB 1 the next sound, KNOB 4 the drums' level");
-            song.g[G_DRLVL] = (int16_t)lv0;
-            memset(drum_tune, 0, sizeof drum_tune), memset(drum_dec, 0, sizeof drum_dec);
+            check(drum_lane == 3 && drum_tune[2] == 7 && drum_lv[3] == -3 && !drum_lv[2] && song.g[G_DRLVL] == lv0, "sound: TUNE stops at +7; KNOB 1 the next sound, KNOB 4 its own LEVEL");
+            memset(drum_tune, 0, sizeof drum_tune), memset(drum_dec, 0, sizeof drum_dec), memset(drum_lv, 0, sizeof drum_lv);
+            {   /* SENDS (SELECT right once more): the sound, its echo and reverb on / off, its PAN */
+                encs[panel.enc[EN_SELECT]] = 5; frame();
+                check(drum_page == (syn_kit() ? DP_SYNTH : DP_FEEL), "DRUMS: SELECT right: the last page, synth on a SYN kit");
+                ui.force = 1; frame(); ppm("live-synth");
+                encs[panel.enc[EN_K2]] = 5; frame(); ppm("live-synth2");
+                ds_f = 0;
+                drum_page = 3; ui.force = 1; frame();
+                key(key_of_white(0)); frame();
+                encs[panel.enc[EN_K2]] = -1; frame();
+                check(drum_lane == 0 && drum_noecho == 1u && !drum_norev, "sends: a key picks its sound, KNOB 2 left: out of the echo");
+                encs[panel.enc[EN_K3]] = -2; frame();
+                encs[panel.enc[EN_K4]] = 5; frame();
+                check(drum_noecho == 1u && drum_norev == 1u && drum_pan[0] == 5 && !drum_pan[1], "sends: KNOB 3 the reverb, KNOB 4 its PAN");
+                encs[panel.enc[EN_K1]] = 1; frame();
+                encs[panel.enc[EN_K2]] = -1; frame();
+                ui.force = 1; frame(); ppm("live-sends");
+                encs[panel.enc[EN_K2]] = 1; frame();
+                encs[panel.enc[EN_K1]] = -1; frame();
+                encs[panel.enc[EN_K2]] = 1; frame();
+                encs[panel.enc[EN_K3]] = 1; frame();
+                check(!drum_noecho && !drum_norev, "sends: right: back in");
+                drum_pan[0] = 0;
+                encs[panel.enc[EN_SELECT]] = -1; frame();
+                check(drum_page == 2, "DRUMS: SELECT left: sound");
+            }
             encs[panel.enc[EN_SELECT]] = -1; frame();
             check(drum_page == 1, "DRUMS: SELECT left: kit");
         }
@@ -1685,6 +1717,19 @@ int main(int argc, char **argv)
         open_family(FAM_EDIT); frame();
         for (j = 0; j < 30u && strcmp(PAGES[ui.page].title, "FILTER"); j++) { encs[panel.enc[EN_SELECT]] = 1; frame(); }
         ui.force = 1; frame(); ppm("page-filter");
+        {   /* SPOOL: EDIT > PATCH, FM6's own page */
+            uint32_t e0 = TSEL->eng_req, p0 = ui.page, q;
+            TSEL->eng_req = ENGI_FM6;
+            for (q = 0; q < NPAGES && PAGES[q].graph != GR_PATCH; q++) ;
+            ui.page = (uint8_t)q; page_entered(); ui.force = 1; frame();
+            check(ui.page == q, "EDIT > PATCH shown on FM6");
+            ppm("page-patch");
+            encs[panel.enc[EN_K1]] = 6; encs[panel.enc[EN_K2]] = 3; frame(); frame(); ppm("page-patch-voice");
+            fm_op = 0, fm_f[0] = fm_f[1] = 0;
+            ui.menu = 1; ui.menu_sel = MI_PAGES; ui.force = 1; frame(); ppm("menu-pages");
+            ui.menu = 0;
+            TSEL->eng_req = (uint8_t)e0; ui.page = (uint8_t)p0; ui.home = 0; page_entered(); ui.force = 1; frame();
+        }
         {   /* on EDIT > FILTER, ALGORITHM to a track that is not ANALOG: not left on a page it does not have */
             int16_t bpm0 = song.g[G_BPM];
             encs[panel.enc[EN_ALGO]] = 1; frames(2);
@@ -1896,9 +1941,9 @@ int main(int argc, char **argv)
         song.playing = 0; transport_req = 0; song.rec = 0; rec_wait = 0; arrangement_enabled = 0; live_req = -1;
         live(0, 0, 0, 0);
         bpm = (int)(lv_out[3] | lv_out[4] << 7) - 8192;
-        ok &= lv_n == 50u && lv_out[0] == 0 && !(lv_out[1] & 1u) && bpm == song.g[G_BPM] && lv_out[12] == song.sel && lv_out[32] == 0u
+        ok &= lv_n == 51u && lv_out[50] == 0u && lv_out[0] == 0 && !(lv_out[1] & 1u) && bpm == song.g[G_BPM] && lv_out[12] == song.sel && lv_out[32] == 0u
               && lv_out[34] == (8u | 4u << 4);
-        check(ok, "LIVE (2.7): the state, 50 bytes (flags, BPM, sections, mix, punch, song, 4 x step / length / meter, master, throws, drum tune / decay)");
+        check(ok, "LIVE (2.7): the state, 51 bytes (flags, BPM, sections, mix, punch, song, 4 x step / length / meter, master, throws, drum tune / decay, sections E..H)");
         live(1, 1, 0, 0); ok = transport_req == 1u; frames(30);
         live(0, 0, 0, 0); ok &= song.playing && (lv_out[1] & 1u) && lv_out[20] < trk_len(&trk[0]) && lv_out[21] == trk_len(&trk[0]);
         check(ok, "LIVE: PLAY plays; the reply says so");
@@ -2032,6 +2077,13 @@ int main(int argc, char **argv)
         encs[panel.enc[EN_K2]] = 1; frame();
         ok &= step_fill(t, 4) == FC_FILL;
         check(ok, "NOTES sheet: SLIDE (OCT+), NUDGE +3, FILL (KNOB 1 the row, KNOB 2 its value)");
+        encs[panel.enc[EN_K1]] = 1; frame();                /* (SPOOL) CHANCE: a lock on the step, 5 % a detent */
+        encs[panel.enc[EN_K2]] = -10; frame();
+        ok = step_chance(t, 4) == 63u && chance_pct(t, 4) == 50u;
+        ui.force = 1; frame(); ppm("notes-sheet-chance");
+        encs[panel.enc[EN_K2]] = 10; frame();
+        ok &= step_chance(t, 4) == 127u && lock_find(t, 4, P_APROB, 0) < 0;
+        check(ok, "NOTES sheet: CHANCE 50 %, and back at 100 % it takes no lock");
         encs[panel.enc[EN_K1]] = 1; frame();
         encs[panel.enc[EN_K2]] = -1; frame();
         ok = ui.cursor == 3u && t->step[3].n == 3u && t->step[3].note[1] == 65u && note_len(t, 3) == 3u && !step_on(&t->step[4]) &&
@@ -2043,7 +2095,7 @@ int main(int argc, char **argv)
         check(ok, "NOTES sheet: MOVE, KNOB 2 a step a detent (with its TIEs, nudge, fill); not over another note");
         encs[panel.enc[EN_K1]] = 1; frame();
         tap(B_OCTUP); frame();
-        ok = step_on(&t->step[2]) && step_on(&t->step[5]) && t->step[5].note[1] == 65u && ui.cursor == 5u && ui.sheet == 4u;
+        ok = step_on(&t->step[2]) && step_on(&t->step[5]) && t->step[5].note[1] == 65u && ui.cursor == 5u && ui.sheet == 1u + SH_MOVE;
         check(ok, "NOTES sheet: COPY (OCT+): just after it, the copy picked, MOVE next");
         encs[panel.enc[EN_K1]] = 2; frame();
         tap(B_OCTUP); frame();
@@ -2062,12 +2114,12 @@ int main(int argc, char **argv)
         ui.sheet_last = 0;
         press(B_OCTUP); frames(30); release(B_OCTUP); frame();
         ok = ui.sheet == 1u;                                /* opens on row 0 */
-        encs[panel.enc[EN_K1]] = 3; frame();                /* KNOB 1 -> MOVE (row 3) */
-        ok &= ui.sheet == 4u;
+        encs[panel.enc[EN_K1]] = SH_MOVE; frame();          /* KNOB 1 -> MOVE */
+        ok &= ui.sheet == 1u + SH_MOVE;
         tap(B_OCTDN); frame();                              /* OCT- closes */
         ok &= !ui.sheet;
         press(B_OCTUP); frames(30); release(B_OCTUP); frame();   /* reopen: on MOVE */
-        ok &= ui.sheet == 4u;
+        ok &= ui.sheet == 1u + SH_MOVE;
         tap(B_OCTDN); frame();
         check(ok && !ui.sheet, "NOTES sheet (2.8.1): reopens on the row last used (quick MOVE)");
         cursor_set(0); ui.force = 1; frame(); ppm("notes-main");
@@ -2088,12 +2140,12 @@ int main(int argc, char **argv)
         ok &= dstep_rat(&TDRUM->dstep[4], 2) == 2u && dstep_lvl(&TDRUM->dstep[4], 2) == LV_HARD;
         check(ok, "DRUMS grid (2.7.2): OCT+ tapped the page, held the hit's sheet; RATCHET x3");
         ui.force = 1; frame(); ppm("drums-sheet");
-        encs[panel.enc[EN_K1]] = 3; frame();
+        encs[panel.enc[EN_K1]] = SH_MOVE; frame();
         encs[panel.enc[EN_K2]] = 2; frame();
         ok = drum_cursor == 6u && dstep_has(&TDRUM->dstep[6], 2) && !dstep_has(&TDRUM->dstep[4], 2) && dstep_rat(&TDRUM->dstep[6], 2) == 2u;
         encs[panel.enc[EN_K1]] = 1; frame();
         tap(B_OCTUP); frame();
-        ok &= dstep_has(&TDRUM->dstep[6], 2) && dstep_has(&TDRUM->dstep[7], 2) && drum_cursor == 7u && ui.sheet == 4u;
+        ok &= dstep_has(&TDRUM->dstep[6], 2) && dstep_has(&TDRUM->dstep[7], 2) && drum_cursor == 7u && ui.sheet == 1u + SH_MOVE;
         encs[panel.enc[EN_K1]] = 2; frame();
         tap(B_OCTUP); frame();
         ok &= !dstep_has(&TDRUM->dstep[7], 2) && dstep_has(&TDRUM->dstep[6], 2) && !ui.sheet;

@@ -23,8 +23,21 @@
  * 0x97000..0x9EFFF, user sample slots 0xA0000..0xDBFFF (eng_sample.c), user preset banks 0xDC000..0xDFFFF
  * (upreset.c); the working project (autosave, project.c): copy A 0x9F000, copy B 0xFE000 (the two sectors
  * left: A/B needs no two neighbours); the FM6 patch bank (fm6_bank.c, SLOOP 2.4): 0xE5000 / 0xE6000, the first
- * two sectors of the free 0xE5000..0xFBFFF after the update staging (FL_FM6, fm1_flash.h) */
-enum { OBJ_SETTINGS, OBJ_PROJECT0, OBJ_UPRESET0 = OBJ_PROJECT0 + 4, OBJ_AUTOSAVE = OBJ_UPRESET0 + 2, OBJ_FM6BANK, OBJ_COUNT };
+ * two sectors of the free 0xE5000..0xFBFFF after the update staging (FL_FM6, fm1_flash.h).
+ *
+ * SPOOL: eight sections (A..D the project objects as ever, E..H OBJ_SECTION4..) share nine sectors, 0x97000..0x9EFFF
+ * and 0xFB000: the newest copy of each is never written over, a save goes to a sector that holds none (there is always
+ * one: eight copies in nine sectors), so a power cut leaves the last save as before. A..D look in their old two sectors
+ * first, copies 0 and 1, where SLOOP 2.8.5 reads them */
+enum { OBJ_SETTINGS, OBJ_PROJECT0, OBJ_UPRESET0 = OBJ_PROJECT0 + 4, OBJ_AUTOSAVE = OBJ_UPRESET0 + 2, OBJ_FM6BANK,
+       OBJ_SECTION4, OBJ_COUNT = OBJ_SECTION4 + 4 };
+#define ST_NSECT 8u                              /* the sections */
+#define ST_POOL (ST_NSECT + 1u)                  /* and their sectors */
+static uint32_t st_section(uint32_t i) { return i < 4u ? OBJ_PROJECT0 + i : OBJ_SECTION4 - 4u + i; }   /* section i's object */
+static uint32_t st_home(uint32_t obj)            /* a section's first sector in the pool; ST_POOL: not a section */
+{
+    return obj >= OBJ_SECTION4 ? 8u : obj >= OBJ_PROJECT0 && obj < OBJ_UPRESET0 ? (obj - OBJ_PROJECT0) * 2u : ST_POOL;
+}
 
 typedef struct {
     uint32_t magic;
@@ -62,7 +75,8 @@ UI_SMALL static uint32_t st_sector(uint32_t obj, uint32_t copy)  /* flash offset
         return 0xE5000u + copy * ST_SECTOR;
     if (obj >= OBJ_UPRESET0 && obj < OBJ_AUTOSAVE)
         return 0xDC000u + (obj - OBJ_UPRESET0) * 2u * ST_SECTOR + copy * ST_SECTOR;
-    return 0x97000u + (obj - OBJ_PROJECT0) * 2u * ST_SECTOR + copy * ST_SECTOR;
+    copy = (st_home(obj) + copy) % ST_POOL;
+    return copy == 8u ? 0xFB000u : 0x97000u + copy * ST_SECTOR;
 }
 
 #include "scratch.h"                          /* sloop-lab: the payload buffer is the main loop's shared scratch */
@@ -71,7 +85,7 @@ _Static_assert(sizeof main_scratch.st == ST_PAYLOAD_MAX, "the scratch holds a pa
 
 UI_SMALL static int st_head(uint32_t obj, uint32_t copy, st_hdr_t *h)   /* commit record valid: 0 */
 {
-    if (obj >= OBJ_COUNT || copy > 1u)
+    if (obj >= OBJ_COUNT || copy >= (st_home(obj) < ST_POOL ? ST_POOL : 2u))
         return -1;
     if (st_read(st_sector(obj, copy), h, sizeof *h))
         return -1;
@@ -94,24 +108,36 @@ UI_SMALL static int st_body(uint32_t obj, uint32_t copy, const st_hdr_t *h)   /*
  * is left in st_buf); *h gets its header. */
 UI_SMALL static int st_current(uint32_t obj, st_hdr_t *h)
 {
-    st_hdr_t a, b;
-    int va = st_head(obj, 0, &a) == 0, vb = st_head(obj, 1, &b) == 0;
-    if (vb && (!va || b.seq > a.seq)) {
-        if (st_body(obj, 1, &b) == 0) {
-            *h = b;
-            return 1;
-        }
-        vb = 0;
+    uint32_t c, bad = 0, n = st_home(obj) < ST_POOL ? ST_POOL : 2u;
+    for (;;) {
+        st_hdr_t a;
+        int best = -1;
+        for (c = 0; c < n; c++)
+            if (!((bad >> c) & 1u) && st_head(obj, c, &a) == 0 && (best < 0 || a.seq > h->seq))
+                *h = a, best = (int)c;
+        if (best < 0 || st_body(obj, (uint32_t)best, h) == 0)
+            return best;
+        bad |= 1u << best;                       /* (its payload fails: the next newest) */
     }
-    if (va && st_body(obj, 0, &a) == 0) {
-        *h = a;
-        return 0;
+}
+
+/* the copy a save of obj writes: the other one of its two; a section: the first sector no section's newest copy is in
+ * (st_buf is written over) */
+UI_SMALL static uint32_t st_target(uint32_t obj, int cur)
+{
+    uint32_t i, c, busy = 0, home = st_home(obj);
+    st_hdr_t h;
+    if (home >= ST_POOL)
+        return cur == 0 ? 1u : 0u;
+    for (i = 0; i < ST_NSECT; i++) {
+        int k = st_current(st_section(i), &h);
+        if (k >= 0)
+            busy |= 1u << ((st_home(st_section(i)) + (uint32_t)k) % ST_POOL);
     }
-    if (vb && st_body(obj, 1, &b) == 0) {
-        *h = b;
-        return 1;
-    }
-    return -1;
+    for (c = 0; c < ST_POOL - 1u; c++)
+        if (!((busy >> ((home + c) % ST_POOL)) & 1u))
+            break;
+    return c;
 }
 
 #ifdef ST_XIP_PTR                                  /* sloop-lab: the firmware (felucca.c); the host tests have no XIP */
@@ -177,14 +203,15 @@ UI_SMALL static int st_side_load(uint32_t obj, void *dst, uint32_t n)
 UI_SMALL static int st_save3(uint32_t obj, const void *src, uint32_t len, const void *src2, uint32_t len2, const void *src3,
                     uint32_t len3)
 {
-    uint32_t seq, base, off;
+    uint32_t seq, base, off, to;
     int cur, rc;
     st_hdr_t h;
     if (obj >= OBJ_COUNT || len + len2 + len3 > ST_PAYLOAD_MAX)
         return -1;
     cur = st_current(obj, &h);
     seq = cur < 0 ? 0u : h.seq;
-    base = st_sector(obj, cur == 0 ? 1u : 0u);       /* write the other copy */
+    to = st_target(obj, cur);
+    base = st_sector(obj, to);                       /* write the other copy */
     for (off = 0; off < len; off++)
         st_buf[off] = ((const uint8_t *)src)[off];    /* the driver wants RAM sources */
     for (off = 0; off < len2; off++)
@@ -209,7 +236,7 @@ UI_SMALL static int st_save3(uint32_t obj, const void *src, uint32_t len, const 
     }
     h.magic = ST_MAGIC;
     h.type = (uint16_t)obj;
-    h.slot = (uint16_t)(cur == 0 ? 1 : 0);
+    h.slot = (uint16_t)to;
     h.seq = seq + 1u;
     h.len = len;
     h.crc = st_crc32(st_buf, len);
@@ -219,8 +246,7 @@ UI_SMALL static int st_save3(uint32_t obj, const void *src, uint32_t len, const 
         return rc;
     {   /* read back: a write-protected or failing part must not report SAVED */
         st_hdr_t chk;
-        uint32_t c = cur == 0 ? 1u : 0u;
-        if (st_head(obj, c, &chk) || memcmp(&chk, &h, sizeof h) || st_body(obj, c, &chk))   /* the whole record */
+        if (st_head(obj, to, &chk) || memcmp(&chk, &h, sizeof h) || st_body(obj, to, &chk))   /* the whole record */
             return -7;
     }
     return 0;

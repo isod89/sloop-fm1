@@ -83,7 +83,7 @@ int main(void)
           !strcmp(DRUM_KIT_NAMES[DRUM_PAIR], "USR3+4") && DRUM_PAIR == DRUM_SYN - 1u && !strcmp(DRUM_KIT_NAMES[DRUM_SAMPLED], "808"),
           "KIT: USR1..USR4, USR3+4 after the synthesised kits (the old kit numbers kept)");
     check(SMP_USER_OFF(0u) == 0xA0000u && SMP_USER_OFF(2u) == 0xC8000u && SMP_USER_OFF(3u) == 0xE7000u &&
-          FL_STORE_OK(0xE7000u, 0x14000u) && !FL_STORE_OK(0xE7000u, 0x14001u) && !FL_STORE_OK(0xFB000u, 0x1000u) &&
+          FL_STORE_OK(0xE7000u, 0x14000u) && !FL_STORE_OK(0xE7000u, 0x14001u) && !FL_STORE_OK(0xFA000u, 0x2000u) &&
           SMP_USER_OFF(3u) >= FL_FM6_HI && SMP_USER_OFF(3u) + SMP_USER_SIZE <= FL_GLOB_LO && !strcmp(SMP_ALL_NAMES[SMP_NSETS + 3u], "USR4"),
           "USR4: 0xE7000..0xFAFFF, after the FM6 bank, before the settings; the store may write it, not past it");
 
@@ -183,10 +183,10 @@ int main(void)
     {   /* 2.4.1: the click (GLO > GLOBAL > CLICK = ON) is its own voice: heard with a user kit (it has no wood
          * block: in 2.4 it was silent), with the drum track muted, at the level of GLO > DRUMS > LVL */
         uint32_t j, k;
-        int32_t pk[4];
-        for (k = 0; k < 4u; k++) {
+        int32_t pk[5];
+        for (k = 0; k < 5u; k++) {
             host_tracks_init();
-            song.g[G_BPM] = 120; song.g[G_CLOCK] = 2; song.g[G_DRLVL] = k == 3u ? 0 : 100;
+            song.g[G_BPM] = 120; song.g[G_CLOCK] = 2; song.g[G_DRLVL] = k == 3u ? 0 : 100; song.g[G_CLICK] = k == 4u ? 0 : CLICK_DEF;
             for (j = 0; j < NSTEP; j++) memset(&TDRUM->dstep[j], 0, sizeof(dstep_t));
             TDRUM->p[P_E0] = (int16_t)(k == 0u ? DRUM_PAIR : k == 1u ? DRUM_USR + 1u : DRUM_SAMPLED);
             TDRUM->p[P_MUTE] = (int16_t)(k == 2u);
@@ -195,9 +195,10 @@ int main(void)
             transport_req = 2;
             run_peak(4);
         }
-        check(pk[0] > 8000 && pk[1] > 8000, "the click with KIT USR3+4 and an empty USR2: heard");
-        check(pk[2] > 8000, "the click with the drum track muted: heard");
-        check(pk[3] < 64, "the click at GLO > DRUMS > LVL 0: silent (its level)");
+        check(pk[0] > 4000 && pk[1] > 4000, "the click with KIT USR3+4 and an empty USR2: heard");
+        check(pk[2] > 4000, "the click with the drum track muted: heard");
+        check(pk[3] == pk[1], "the click with the drums' LVL 0: as loud (SPOOL: its own level)");
+        check(pk[4] < 64, "the click at GLO > DRUMS > CLICK 0: silent");
         song.g[G_CLOCK] = 0;
     }
     printf("userkit: %s\n", fails ? "FAILED" : "KIT USR1..USR4, USR3+4 PASS");

@@ -149,6 +149,77 @@ UI_SMALL static int ed_smp_end(uint32_t k, const uint8_t *a, uint32_t na)
     return usr_nz[k] ? 0 : 5;
 }
 
+/* BOUNCE (bounce.c), the main loop's part: what it is doing, and once it has stopped, the recording into its slot */
+UI_SMALL static int bounce_write(void)
+{
+    smp_user_hdr_t *h = (smp_user_hdr_t *)ed_smp_buf;
+    const uint8_t *d = (const uint8_t *)punch_ring;
+    uint32_t i, k = bnc.slot, len = (bnc.len + 1u) / 2u, base = ed_smp_slot(k), took;
+    if (!flash_ok || ed_smp_erase(k, 0))
+        return 1;
+    ed_smp_open[k] = 0;
+    for (i = 0; i < len; i += 256u) {
+        uint32_t off = base + SMP_USER_DATA + i;
+        if (!(off & 0xFFFu) && fl_erase4k_quiet(off, &took))
+            return 1;
+        memcpy(ed_smp_buf, d + i, 256);                 /* (the ring: 64 KB, len a little less) */
+        if (fl_write(off, ed_smp_buf, 256u))
+            return 1;
+        fm1_wdt_feed();
+    }
+    ed_smp_inval(k);
+    memset(ed_smp_buf, 0, sizeof ed_smp_buf);
+    h->magic = SMP_USER_MAGIC, h->version = 1, h->data_len = len;
+    memcpy(h->name, "BOUNCE", 6);
+    h->crc = st_crc32(d, len);
+    if (st_crc32(smp_user_xip(k) + SMP_USER_DATA, len) != h->crc)
+        return 1;
+    h->nz = bnc.as == BA_CHOPS ? 16u : 1u;
+    for (i = 0; i < h->nz; i++) {
+        smp_zone_t *z = &h->zone[i];
+        z->rate = 65536u / bnc.dec;
+        if (bnc.as == BA_CHOPS) {
+            z->off = i * bnc.chop / 2u, z->n = bnc.chop, z->lo = z->hi = LANE_NOTE[i], z->root16 = (int16_t)(LANE_NOTE[i] * 16);
+        } else {
+            z->n = bnc.len, z->ls = BN_X, z->le = bnc.len - 1u, z->looped = 1, z->hi = 127, z->root16 = 60 * 16;
+            z->pred = bnc.ls_pred, z->idx = bnc.ls_idx;
+            h->rsv = bnc.bars, h->rsv2[0] = (uint32_t)song.g[G_BPM];
+        }
+    }
+    if (fl_write(base, ed_smp_buf, sizeof(smp_user_hdr_t)))
+        return 1;
+    ed_smp_inval(k);
+    smp_user_scan(k);
+    return !usr_nz[k];
+}
+UI_SMALL static void bounce_poll(void)
+{
+    static uint8_t was;
+    static uint32_t t0;
+    uint32_t st = bnc.st;
+    if (st != was) {
+        was = (uint8_t)st, t0 = fm1_ms;
+        if (st == BN_WAIT || st == BN_REC)
+            ui_message(st == BN_WAIT ? "BOUNCE: ONCE THROUGH" : "BOUNCE: RECORDING");
+    }
+    if (st < BN_DONE || song.playing || transport_req || (st == BN_DONE && !audio_quiet() && fm1_ms - t0 < 3000u))
+        return;
+    if (st == BN_DROP) {
+        ui_message("BOUNCE CANCELLED");
+    } else if (bounce_write()) {
+        ui_message("BOUNCE: WRITE ERROR");
+    } else {
+        ui_say(N_BSLOT[bnc.slot & 3u], bnc.as == BA_BED ? " UNDER THE MIX" : " READY");
+        if (bnc.as == BA_BED) {
+            song.g[G_TXSRC] = (int16_t)(TX_USR1 + bnc.slot), song.g[G_TXLVL] = 127;
+            song.g[G_TXTONE] = song.g[G_TXMOVE] = song.g[G_TXWHEN] = 0;
+        }
+    }
+    memset(punch_ring, 0, sizeof punch_ring);           /* (no recording left for an ECHO to play) */
+    bnc.st = BN_OFF, was = BN_OFF;
+    ui.force = 1;
+}
+
 /* the engine byte of DUMP / RELOAD / TRACK: NENGINES = the drum track (no engine) */
 UI_SMALL static uint32_t ed_eng(const track_t *t) { return is_drum(t) ? NENGINES : t->eng_req % NENGINES; }
 
@@ -423,10 +494,11 @@ UI_SMALL static const uint8_t *ed_bk_obj(uint32_t id, uint32_t *len)   /* 0 = no
         *len = sizeof ed_bk_set;
         return (const uint8_t *)&ed_bk_set;
     }
-    if (id >= 2u && id <= 5u) {
-        if (project_used(id - 2u))
-            *len = sizeof proj_slot[0];
-        return (const uint8_t *)&proj_slot[id - 2u];
+    if ((id >= 2u && id <= 5u) || (id >= 12u && id <= 15u)) {   /* the sections: A..D, then (SPOOL) E..H */
+        uint32_t s = id <= 5u ? id - 2u : id - 8u;
+        if (project_used(s))
+            *len = sizeof(project_t);
+        return (const uint8_t *)sect(s);
     }
     if (id == 6u || id == 7u) {                           /* a user preset bank, read where it is (upreset.c) */
         const up_bank_t *bk = up_bank_xip[id - 6u];
@@ -466,7 +538,7 @@ UI_SMALL static const uint8_t *ed_bk_obj(uint32_t id, uint32_t *len)   /* 0 = no
     }
     return 0;
 }
-static const uint8_t ED_BK_IDS[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 32, 33, 34, 35};   /* 11: your theme (2.7) */   /* 35: USR4 (2.4), 9: SYN kits (2.5),
+static const uint8_t ED_BK_IDS[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 32, 33, 34, 35};   /* 11: your theme (2.7) */   /* 35: USR4 (2.4), 9: SYN kits (2.5),
                                                                                       * 10: MIDI LEARN (2.6) */
 
 /* a flash erase silences the audio for ~50 ms and stalls USB: only while stopped (as the panel) */
@@ -481,7 +553,9 @@ UI_SMALL static uint32_t ed_bk_commit(void)
     if (id == 1u)
         return settings_restore(raw, n);
     if (id <= 5u)
-        return project_restore(id == 0u ? 4u : id - 2u, raw, n);
+        return project_restore(id == 0u ? 8u : id - 2u, raw, n);
+    if (id >= 12u && id <= 15u)
+        return project_restore(id - 8u, raw, n);
     if (id == 6u || id == 7u) {                           /* a user preset bank (n 0: empty) */
         const up_bank_t *b = (const up_bank_t *)raw;
         if (ed_flash_busy())
@@ -579,12 +653,14 @@ UI_SMALL static int ed_backup(uint32_t cmd, const uint8_t *a, uint32_t na)   /* 
             ed_bk_put = 0;
         }
         ed_b(rc);
-        ed_b(rc ? 0u : (uint32_t)sizeof ED_BK_IDS - (ed_bk_obj(10u, &len) && !len ? 1u : 0u) -
-                           (ed_bk_obj(11u, &len) && !len ? 1u : 0u));
+        uint32_t cnt = rc ? 0u : (uint32_t)sizeof ED_BK_IDS;
+        for (i = 10; !rc && i <= 15u; i++)
+            cnt -= ed_bk_obj(i, &len) && !len;
+        ed_b(cnt);
         for (i = 0; !rc && i < sizeof ED_BK_IDS; i++) {
             p = ed_bk_obj(ED_BK_IDS[i], &len);
-            if ((ED_BK_IDS[i] == 10u || ED_BK_IDS[i] == 11u) && !len)
-                continue;                                 /* (nothing learned / no theme: not in the list) */
+            if (ED_BK_IDS[i] >= 10u && ED_BK_IDS[i] <= 15u && !len)
+                continue;                                 /* (nothing learned, no theme, E..H empty: not in the list) */
             ed_b(ED_BK_IDS[i]);
             ed_bk_u32(len);
             ed_bk_u32(st_crc32(p, len));
@@ -611,7 +687,7 @@ UI_SMALL static int ed_backup(uint32_t cmd, const uint8_t *a, uint32_t na)   /* 
         rc = 1;
         if (!flash_ok) {
             rc = 4;
-        } else if (op == 0u && na == 12u && (id <= 11u)) {  /* begin: id, length (5), CRC-32 (5) */
+        } else if (op == 0u && na == 12u && id <= 15u) {  /* begin: id, length (5), CRC-32 (5) */
             len = ed_bk_r32(a + 2);
             if (id >= 2u || len) {                        /* (the working project and the settings are never empty) */
                 if (len <= sizeof proj_tmp) {
@@ -774,23 +850,23 @@ UI_SMALL static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes b
         ed_b(ed_eng(TSEL));
         ed_b(TSEL->preset);
         break;
-    case ED_PROJECT:                                       /* 0 = load, 1 = save, 2 = query; slot 0..3 */
+    case ED_PROJECT:                                       /* 0 = load, 1 = save, 2 = query; slot 0..7 */
         if (na < 2u || a[0] > 2u)
             return;
 #if FELUCCA_ARRANGER
         if (a[0] < 2u && (song.playing || transport_req)) {
-            ed_b(a[0]); ed_b(a[1] & 3u); ed_b(project_used(a[1] & 3u));
+            ed_b(a[0]); ed_b(a[1] & 7u); ed_b(project_used(a[1]));
             ed_b(1);                                  /* optional status: transport busy */
             break;
         }
 #endif
         if (a[0] == 1u)
-            project_save(a[1] & 3u);
+            project_save(a[1] & 7u);
         else if (a[0] == 0u)
-            project_load(a[1] & 3u);
+            project_load(a[1] & 7u);
         ed_b(a[0]);
-        ed_b(a[1] & 3u);
-        ed_b(project_used(a[1] & 3u));
+        ed_b(a[1] & 7u);
+        ed_b(project_used(a[1]));
         break;
     case ED_NAMES:                                         /* preset names of an engine */
         if (na < 1u || a[0] >= NENGINES)
@@ -1160,13 +1236,13 @@ UI_SMALL static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes b
         ed_b(a[0]);
         ed_pack7(trk[a[0]].fill, NSTEP / 4u);
         break;
-    case ED_FILL_SET: {                                    /* track, step, cond -> track, step, cond (3 -> 0) */
+    case ED_FILL_SET: {                                    /* track, step, cond -> track, step, cond (3: SPOOL's 2ND) */
         track_t *t;
         if (na < 3u || a[0] >= NTRK || a[1] >= NSTEP)
             return;
         t = &trk[a[0]];
         fm1_irq_off();
-        step_fill_set(t, a[1], a[2] % 3u);
+        step_fill_set(t, a[1], a[2] & 3u);
         fm1_irq_on();
         ui.force = 1;
         if (a[0] == song.sel)

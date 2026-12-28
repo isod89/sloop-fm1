@@ -58,6 +58,8 @@ typedef struct {
 } smp_user_hdr_t;                                   /* 32 + 16 x 28 = 480 B, data at +512 */
 static smp_zone_t usr_zone[SMP_USER_SLOTS][16];     /* RAM copy, off rebased onto SMP_DATA */
 static uint8_t usr_nz[SMP_USER_SLOTS];
+static uint8_t usr_bars[SMP_USER_SLOTS], usr_bpm[SMP_USER_SLOTS];   /* a BOUNCEd loop (bounce.c): its bars (0: another
+                                                     * sample), its tempo: the header's rsv, rsv2[0] */
 static const char *const SMP_ALL_NAMES[SMP_NALL] = {SMP_SET_NAMES_INIT, "USR1", "USR2", "USR3", "USR4"};
 
 #ifndef SMP_USER_XIP                                /* host tests: a RAM image of the slots */
@@ -85,6 +87,7 @@ static void smp_user_scan(uint32_t k)
     static smp_zone_t zs[16];
     uint32_t i, base;
     smp_user_gen++;
+    usr_bars[k] = 0;
     usr_nz[k] = 0;                                  /* (from here no new voice takes the slot) */
     slc_user_scan(k, 0);
     if (h->magic != SMP_USER_MAGIC || h->version != 1 || !h->nz || h->nz > 16u ||
@@ -101,6 +104,8 @@ static void smp_user_scan(uint32_t k)
     for (i = 0; i < h->nz; i++)
         usr_zone[k][i] = zs[i];
     usr_nz[k] = h->nz;
+    if (h->rsv && h->rsv <= 8u && h->rsv2[0] >= 40u && h->rsv2[0] <= 240u)
+        usr_bpm[k] = (uint8_t)h->rsv2[0], usr_bars[k] = h->rsv;
     fm1_irq_on();
     slc_user_scan(k, 1);
 }

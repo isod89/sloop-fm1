@@ -146,6 +146,8 @@ static void fm6_pack(const uint8_t *v, uint8_t *b)
 /* ---------------------------------------------------- the track's patch --- */
 /* the patch bank (fm6_bank.c sets it with FELUCCA_FLASH): slot k's packed record -> pk, 0 = got it */
 static int (*fm6_bank_read)(uint32_t k, uint8_t *pk);
+static int (*fm6_bank_store)(uint32_t k, const uint8_t *pk);   /* .. and writes it (fm6_bank_put): EDIT > PATCH > STORE */
+static uint8_t fm6_edited;                          /* bit per part: its patch edited on the FM-1, not stored */
 
 /* part tr's patch = v (155 bytes, sanitized). Main loop: the ISR takes it at its next block */
 static void fm6_set_patch(uint32_t tr, const uint8_t *v)
@@ -178,6 +180,7 @@ static void fm6_load_slot(uint32_t tr, uint32_t s)
     fm6_unpack(pk, v);
     fm6_set_patch(tr, v);
     fm6_slot[tr] = (uint8_t)s;
+    fm6_edited &= (uint8_t)~(1u << tr);
 }
 
 /* a sound load put a PTCH value in (a preset, a user preset, a project, an engine change): its patch */

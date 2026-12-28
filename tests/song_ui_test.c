@@ -24,6 +24,7 @@ static uint32_t ready, scene_saves, order_saves, loads;
 static uint32_t arrangement_ready(void) {return ready;}
 static void arrangement_apply(uint32_t scene) {(void)scene;}
 static uint32_t section_bars(uint32_t s) {(void)s;return 1;}
+static void pattern_from(uint32_t k, uint32_t s) { trk_sec[k] = (uint8_t)(s + 1u); }
 static const page_t *cur_page(void) {return &PAGES[ui.page];}
 static int project_used(uint32_t i) {return (ready>>i)&1u;}
 static void project_save(uint32_t i) {ready|=1u<<i;scene_saves++;}

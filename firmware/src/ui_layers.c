@@ -27,6 +27,15 @@ static void section_store(uint32_t s);                  /* project.c */
 static void section_load(uint32_t s);
 static uint8_t sec_armed;                               /* store over a used section: the key again within 3 s */
 static uint32_t sec_armed_ms;
+static uint8_t sec_to;                                  /* SAVE + key 15 ("to"): the next section key stores there */
+UI_SMALL static void section_next(uint32_t s)      /* playing: section s from the next bar, any chain stops */
+{
+    fm1_irq_off();
+    chain_n = 0;
+    live_req = (int8_t)(s & 7u);
+    fm1_irq_on();
+    ui_say("NEXT: ", N_SECT[s & 7u]);
+}
 static uint8_t chain_tap[CHAIN_MAX], chain_taps;        /* the section keys tapped in this SAVE hold (the first
                                                          * is asked for at once; two or more: a chain on release) */
 #define TAP_MS 1000u                                    /* a press shorter than this, untouched: a tap (after 2.8.3: was
@@ -287,7 +296,7 @@ UI_SMALL static void steps_held_clear(void)
 UI_SMALL static void steps_held_fill(void)
 {
     track_t *t = TSEL;
-    static const char *const MSG[3] = {"FILL: NORMAL", "FILL ONLY", "NO FILL"};
+    static const char *const MSG[FC_N] = {"FILL: NORMAL", "FILL ONLY", "NO FILL", "2ND TIME ONLY"};
     uint32_t w, v = 0, first = 1;
     layer_undo_mark(t);
     step_pend_off &= (uint16_t)~ui.step_held;
@@ -297,13 +306,13 @@ UI_SMALL static void steps_held_fill(void)
         if (!((ui.step_held >> w) & 1u) || idx >= trk_len(t))
             continue;
         if (first)
-            v = (step_fill(t, idx) + 1u) % 3u;
+            v = (step_fill(t, idx) + 1u) % FC_N;
         first = 0;
         step_fill_set(t, idx, v);
     }
     fm1_irq_on();
     sync_reload = 1;
-    ui_message(MSG[v % 3u]);
+    ui_message(MSG[v % FC_N]);
 }
 
 /* ------------------------------------------------------------- GLO --- */
@@ -366,40 +375,39 @@ UI_SMALL static void layer_key(uint32_t layer, uint32_t k, uint32_t down)
         ui_say("KEY ", N_NOTE[root]);
         return;
     }
-    case LY_SONG: {                                     /* sections A..D: play, store; loop / song; SONG REC */
-        char b[2] = {0, 0};
+    case LY_SONG: {                                     /* sections A..D (keys 1-4), E..H (9-12): play; 5-8 store A..D,
+                                                         * 15 then a section: store there; loop / song; SONG REC */
+        uint32_t s = (uint32_t)w & 7u;                  /* the section of the key */
+        const char *b;
+        int store = sec_to || (w >= 4 && w < 8);
         if (w < 0)
             return;
-        b[0] = (char)('A' + (w & 3));
-        if (w < 4) {
+        s = w < 8 ? s & 3u : 4u | (s & 3u);
+        b = N_SECT[s];
+        if (w < 12 && !store) {
             if (arrangement_clock.running) {
                 ui_message("SONG PLAYS");
-            } else if (!((arrangement_ready() >> w) & 1u)) {
+            } else if (!((arrangement_ready() >> s) & 1u)) {
                 ui_say("EMPTY ", b);
             } else if (song.playing) {
                 if (!chain_taps) {                          /* the first tap: as ever, and any chain stops */
-                    fm1_irq_off();
-                    chain_n = 0;
-                    live_req = (int8_t)w;
-                    fm1_irq_on();
-                    ui_say("NEXT: ", b);
+                    section_next(s);
                 } else {
                     ui.msg_t = 0;                           /* (the sub line shows the chain) */
                 }
                 if (chain_taps < CHAIN_MAX && (fm1_in.buttons & ly_bit[LY_SONG]))
-                    chain_tap[chain_taps++] = (uint8_t)w;   /* (SAVE held: more taps make a chain) */
+                    chain_tap[chain_taps++] = (uint8_t)s;   /* (SAVE held: more taps make a chain) */
             } else {
-                section_load((uint32_t)w);
+                section_load(s);
                 ui_say("LOADED ", b);
             }
-        } else if (w < 8) {
-            uint32_t s = (uint32_t)w - 4u;
+        } else if (w < 12) {
             if (((arrangement_ready() >> s) & 1u) && !(sec_armed == s + 1u && fm1_ms - sec_armed_ms < 3000u)) {
                 sec_armed = (uint8_t)(s + 1u);
                 sec_armed_ms = fm1_ms;
                 ui_say("AGAIN: ", b);
             } else {
-                sec_armed = 0;
+                sec_armed = sec_to = 0;
                 section_store(s);
                 ui_say("SAVED ", b);
             }
@@ -422,6 +430,10 @@ UI_SMALL static void layer_key(uint32_t layer, uint32_t k, uint32_t down)
                 srec = 1;
                 ui_message(live_sec < 0 ? "PICK A PART" : "REC: NEXT BAR");
             }
+        } else if (w == 14) {
+            sec_to ^= 1u;
+            sec_armed = 0;
+            ui_message(sec_to ? "SAVE TO: PICK A..H" : "PICK A PART");
         } else if (w == 15) {
             studio_open(SC_SONG);
         }
@@ -463,6 +475,7 @@ UI_SMALL static void chain_release(void)
         fm1_irq_on();
     }
     chain_taps = 0;
+    sec_to = 0;
 }
 /* "chain A B B C": the chain being built (SAVE held) or playing */
 UI_SMALL static void chain_sub(char *sub, uint32_t n)
@@ -471,7 +484,7 @@ UI_SMALL static void chain_sub(char *sub, uint32_t n)
     str_cpy(sub, "chain", n);
     for (i = 0; i < m && i < CHAIN_MAX && k + 2u < n; i++) {
         sub[k++] = ' ';
-        sub[k++] = (char)('A' + ((chain_taps >= 2u ? chain_tap[i] : chain_sec[i]) & 3u));
+        sub[k++] = (char)('A' + ((chain_taps >= 2u ? chain_tap[i] : chain_sec[i]) & 7u));
     }
     sub[k] = 0;
 }
@@ -561,6 +574,28 @@ UI_SMALL static void layer_knobs(uint32_t layer)
                 t->p[P_TRANS] = (int16_t)clamp(t->p[P_TRANS] + s, -24, 24);
             }
             break;
+        case LY_SONG: {                                 /* the track's pattern: from the next / previous section that is used */
+            uint32_t ready = arrangement_ready();
+            int32_t q = (int32_t)(trk_req[k] ? trk_req[k] : trk_sec[k]) - 1;
+            do
+                q += s > 0 ? 1 : -1;
+            while (q >= 0 && q < 8 && !((ready >> q) & 1u));
+            if (q < 0 || q > 7)
+                break;
+            if (arrangement_clock.running) {
+                ui_message("SONG PLAYS");
+                break;
+            }
+            layer_undo_mark(&trk[k]);                       /* (EDIT + OCT-: the steps it had) */
+            if (song.playing) {
+                trk_req[k] = (uint8_t)(q + 1);
+            } else {
+                fm1_irq_off();
+                pattern_from(k, (uint32_t)q);
+                fm1_irq_on();
+            }
+            break;
+        }
         case LY_MIX: {
             int16_t *lv = k == TRK_DRUM ? &song.g[G_DRLVL] : &trk[k].p[P_LEVEL];
             *lv = (int16_t)clamp(*lv + accel(EN_K1 + k, s, 127), 0, 127);
@@ -614,6 +649,12 @@ UI_SMALL static void tiles_draw(const tile_t *tl, uint32_t *cache)
                 cv_rect(x + 4, 7, 2, 7, t->fg);
                 cv_rect(x + 4, 7, 5, 2, t->fg);
                 cv_rect(x + 4, 10, 4, 2, t->fg);
+            } else if (t->cond == FC_2ND) {             /* a 2: every second time */
+                uint32_t d;
+                for (d = 0; d < 7u; d++)
+                    cv_rect(x + 4, 7 + (int32_t)d, 5, 1, d == 1u || d == 2u || d == 4u || d == 5u ? t->bg : t->fg);
+                cv_rect(x + 7, 8, 2, 3, t->fg);
+                cv_rect(x + 4, 10, 2, 3, t->fg);
             } else if (t->cond == FC_NOFILL) {          /* an x, 7 x 7: silent in a fill */
                 int32_t d;
                 for (d = 0; d < 6; d++) {
@@ -724,8 +765,11 @@ UI_SMALL static void layer_screen_draw(void)
     switch (layer) {
     case LY_FX:                                         /* the 27 punch-in effects: 16 white keys, 11 black */
         col = TE_DRUM;
-        str_cpy(sub, thr_req == 3u ? "rev + echo throw" : thr_req == 2u ? "echo throw" : thr_req ? "rev throw" : "hold + key",
-                sizeof sub);
+        if (!thr_req || !song.g[G_THROW])               /* (FX > DUB > THROW = TRACK: "track 2", the one thrown) */
+            str_cpy(sub, thr_req == 3u ? "rev + echo throw" : thr_req == 2u ? "echo throw" : thr_req ? "rev throw" : "hold + key",
+                    sizeof sub);
+        else
+            str_cpy(sub + 7, thr_req == 3u ? " rev+echo" : thr_req == 2u ? " echo" : " rev", sizeof sub - 7u);
         for (i = 0; i < PUNCH_NFX; i++) {
             static const char *const PSHORT[PUNCH_NFX] = {"loop 4", "loop 8", "loop16", "loop32", "stutt", "rev", "stop",
                                                           "half", "low", "high", "phone", "crush", "alias", "gate", "echo",
@@ -841,7 +885,7 @@ UI_SMALL static void layer_screen_draw(void)
             tl[i].fg = on ? C_BLACK : TE_G3;
             tl[i].marks = (uint8_t)(on ? rt : 0u);
             tl[i].tag = (uint8_t)step_locked(t, idx);   /* a nudge or a lock on it */
-            tl[i].cond = (uint8_t)(step_fill(t, idx) % 3u);   /* its fill condition */
+            tl[i].cond = (uint8_t)step_fill(t, idx);   /* its fill condition */
             if (song.playing && idx == t->seq_idx)
                 tl[i].top = C_WHITE;
             if ((ui.step_held >> i) & 1u)
@@ -992,14 +1036,15 @@ UI_SMALL static void layer_screen_draw(void)
         }
         break;
     }
-    case LY_SONG: {                                     /* A..D (playing lit, next one framed), store, modes */
+    case LY_SONG: {                                     /* A..H (playing lit, next one framed), store, modes; the dials:
+                                                         * the section each track's pattern comes from (layer_knobs) */
         uint32_t ready = arrangement_ready();
-        static const char *const SL[4] = {"A", "B", "C", "D"};
+        static const char *const TN[4] = {"trk 1", "trk 2", "trk 3", "drums"};
         col = C_WHITE;
         if (srec == 2u) {
             char b[8];
             str_cpy(sub, "rec ", sizeof sub);
-            str_cpy(sub + 4, SL[srec_e[srec_n ? srec_n - 1u : 0u].scene & 3u], 2);
+            str_cpy(sub + 4, N_SECT[srec_e[srec_n ? srec_n - 1u : 0u].scene & 7u], 2);
             str_cpy(sub + str_len(sub), " bar ", 6);
             fmt_int(b, srec_n ? srec_e[srec_n - 1u].bars + 1 : 1);
             str_cpy(sub + str_len(sub), b, 6);
@@ -1008,19 +1053,28 @@ UI_SMALL static void layer_screen_draw(void)
         } else {
             str_cpy(sub, arrangement_enabled ? "song mode" : srec ? "rec armed" : "play  store", sizeof sub);
         }
-        for (i = 0; i < 4u; i++) {                      /* (the chain's next entry framed as the one asked for) */
-            int used = (ready >> i) & 1u, playing = live_sec == (int8_t)i && !arrangement_clock.running;
-            int next = live_req == (int8_t)i ||
-                       (chain_n && live_req < 0 && (chain_sec[((chain_i + 1u) % chain_n) % CHAIN_MAX] & 3u) == i);
-            str_cpy(tl[i].lab, SL[i], 8);
-            tl[i].bg = used ? (playing ? TE_COL[i] : TE_DIM[i]) : TE_G1;
-            tl[i].fg = used ? C_BLACK : TE_G3;
-            tl[i].top = next ? C_WHITE : 0;
+        for (i = 0; i < 4u; i++) {
+            uint32_t q = trk_req[i] ? trk_req[i] : trk_sec[i];
+            lab[i] = TN[i];
+            str_cpy(v[i], q ? N_SECT[(q - 1u) & 7u] : "--", 4);
+            ratio[i] = q ? (int32_t)(q - 1u) * 1000 / 7 : -1;
             str_cpy(tl[4 + i].lab, "save A", 8);
             tl[4 + i].lab[5] = (char)('A' + i);
             tl[4 + i].bg = sec_armed == i + 1u ? TE_RED : TE_G1;
             tl[4 + i].fg = sec_armed == i + 1u ? C_BLACK : TE_G4;
             tl[4 + i].top = TE_DIM[i];
+        }
+        for (i = 0; i < 8u; i++) {                      /* (the chain's next entry framed as the one asked for) */
+            tile_t *q = &tl[i < 4u ? i : 4u + i];
+            int used = (ready >> i) & 1u, playing = live_sec == (int8_t)i && !arrangement_clock.running;
+            int next = live_req == (int8_t)i ||
+                       (chain_n && live_req < 0 && (chain_sec[((chain_i + 1u) % chain_n) % CHAIN_MAX] & 7u) == i);
+            str_cpy(q->lab, sec_to ? "to A" : N_SECT[i], 8);
+            if (sec_to)
+                q->lab[3] = (char)('A' + i);
+            q->bg = sec_to && sec_armed == i + 1u ? TE_RED : used ? (playing ? TE_COL[i & 3u] : TE_DIM[i & 3u]) : TE_G1;
+            q->fg = used ? C_BLACK : sec_to ? C_WHITE : TE_G3;
+            q->top = next ? C_WHITE : 0;
         }
         str_cpy(tl[12].lab, arrangement_enabled ? "song" : "loop", 8);
         tl[12].bg = arrangement_enabled ? C_WHITE : TE_G2;
@@ -1029,6 +1083,9 @@ UI_SMALL static void layer_screen_draw(void)
         tl[13].bg = srec == 2u ? TE_RED : TE_G1;
         tl[13].fg = srec == 2u ? C_BLACK : TE_RED;
         tl[13].top = srec == 1u ? TE_RED : 0;
+        str_cpy(tl[14].lab, "save to", 8);
+        tl[14].bg = sec_to ? C_WHITE : TE_G1;
+        tl[14].fg = sec_to ? C_BLACK : TE_G4;
         str_cpy(tl[15].lab, "chain", 8);
         tl[15].bg = TE_G1;
         tl[15].fg = TE_G4;
@@ -1088,7 +1145,7 @@ UI_SMALL static void hold_screen_draw(void)
         b[6] = (char)('1' + ui.hold_trk);
     } else {
         str_cpy(b, "section A", sizeof b);
-        b[8] = (char)('A' - 1 + clamp(song.g[G_SLOT], 1, 4));
+        b[8] = (char)('A' - 1 + clamp(song.g[G_SLOT], 1, 8));
     }
     te_text_c(120, 4, b, TE_G4);
     te_text_c(120, 30, "keep holding", TE_G3);

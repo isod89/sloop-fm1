@@ -113,15 +113,15 @@ UI_SMALL static void ed_live(const uint8_t *a, uint32_t na)
                 chain_n = 0;
             } else if (song.playing && !arrangement_clock.running && a[1] <= CHAIN_MAX && na >= 2u + a[1]) {
                 for (i = 0; i < a[1]; i++)
-                    if (!((arrangement_ready() >> (a[2 + i] & 3u)) & 1u))
+                    if (!((arrangement_ready() >> (a[2 + i] & 7u)) & 1u))
                         break;
                 if (i == a[1]) {
                     fm1_irq_off();
                     for (i = 0; i < a[1]; i++)
-                        chain_sec[i] = a[2 + i] & 3u;
+                        chain_sec[i] = a[2 + i] & 7u;
                     chain_i = 0;
-                    live_req = (int8_t)(a[2] & 3u);
-                    chain_bars = (uint8_t)section_bars(a[2] & 3u);
+                    live_req = (int8_t)(a[2] & 7u);
+                    chain_bars = (uint8_t)section_bars(a[2] & 7u);
                     chain_n = (uint8_t)(a[1] >= 2u ? a[1] : 0u);
                     fm1_irq_on();
                 } else {
@@ -187,4 +187,5 @@ UI_SMALL static void ed_live(const uint8_t *a, uint32_t na)
     ed_b(thr_ed | thr_req);
     for (i = 0; i < DRUM_LANES; i++)
         ed_b((uint32_t)(drum_tune[i] + 8) | (uint32_t)(drum_dec[i] + 4) << 4);
+    ed_b(arrangement_ready() >> 4);                 /* SPOOL: the sections E..H */
 }

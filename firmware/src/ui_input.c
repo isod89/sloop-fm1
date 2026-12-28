@@ -343,7 +343,7 @@ UI_SMALL static void note_sheet_knob(uint32_t slot, int32_t steps)
     step_t *st = &t->step[ui.cursor];
     uint32_t row = ui.sheet - 1u;
     if (slot == 0u) {
-        ui.sheet = (uint8_t)(1 + clamp((int32_t)row + steps, 0, 5));
+        ui.sheet = (uint8_t)(1 + clamp((int32_t)row + steps, 0, SH_N - 1));
         ui.sheet_last = (uint8_t)(ui.sheet - 1u);          /* (2.8.1) reopen on this row next time */
         return;
     }
@@ -358,9 +358,14 @@ UI_SMALL static void note_sheet_knob(uint32_t slot, int32_t steps)
         t->micro[ui.cursor] = (int8_t)clamp(t->micro[ui.cursor] + steps, MICRO_MIN, MICRO_MAX);
         break;
     case 2:
-        step_fill_set(t, ui.cursor, (uint32_t)clamp((int32_t)step_fill(t, ui.cursor) % 3 + (steps > 0 ? 1 : -1), 0, 2));
+        step_fill_set(t, ui.cursor, (uint32_t)clamp((int32_t)step_fill(t, ui.cursor) + (steps > 0 ? 1 : -1), 0, FC_N - 1));
         break;
-    case 3: {
+    case SH_CHANCE:
+        fm1_irq_off();
+        chance_turn(t, ui.cursor, steps);
+        fm1_irq_on();
+        break;
+    case SH_MOVE: {
         int32_t n = steps;
         while (n) {
             int32_t to = note_shift(t, ui.cursor, n, 0), k = ui.note_k;
@@ -386,7 +391,7 @@ UI_SMALL static void note_sheet_do(void)               /* OCT+ tapped in the she
     note_mark();
     if (row == 0u) {
         t->step[ui.cursor].flags ^= SF_SLIDE;
-    } else if (row == 4u) {
+    } else if (row == SH_COPY) {
         int32_t to = note_shift(t, ui.cursor, 1, 1), k = ui.note_k;
         if (to < 0) {
             ui_message(step_on(&t->step[ui.cursor]) ? "NO ROOM" : "NO NOTE");
@@ -394,9 +399,9 @@ UI_SMALL static void note_sheet_do(void)               /* OCT+ tapped in the she
         }
         cursor_set(to);
         ui.note_k = (uint8_t)k;
-        ui.sheet = 4;                                     /* (MOVE: KNOB 2 moves the copy) */
+        ui.sheet = 1u + SH_MOVE;                          /* (KNOB 2 moves the copy) */
         ui_message("COPIED");
-    } else if (row == 5u) {
+    } else if (row == SH_DEL) {
         note_del(t, ui.cursor, ui.note_k);
         cursor_fix();
         ui.sheet = 0;
@@ -480,16 +485,43 @@ UI_SMALL static void project_new(void)
     TDRUM->p[P_E0] = DRUM_DEFAULT_KIT;
     memset(drum_tune, 0, sizeof drum_tune);             /* (2.7) every drum sound as the kit has it */
     memset(drum_dec, 0, sizeof drum_dec);
+    memset(drum_lv, 0, sizeof drum_lv);                 /* (and level and centred) */
+    memset(drum_pan, 0, sizeof drum_pan);
+    fl_late[0] = fl_late[1] = fl_sw = 0;                /* (and on the grid) */
+    drum_noecho = drum_norev = 0;                       /* (and all of them to the echo and the reverb) */
     drum_mute = 0;                                      /* (2.6: the live mutes) */
     for (i = 0; i < G_COUNT; i++)
         if (i != G_SLOT && i != G_DRCH && i != G_SYNC && i != G_MIDI && i != G_ROUTE && (i < G_CH1 || i > G_CHOTH) &&
-            i != G_BEND && i != G_FXCH && i != G_DRMAP && i != G_RMCH && i != G_CLKOUT && i != G_FXFADE)                                                                     /* (the
+            i != G_BEND && i != G_FXCH && i != G_DRMAP && i != G_RMCH && i != G_CLKOUT && i != G_FXFADE && i != G_CLICK)                                                                     /* (the
                                                                  * FM-1's settings: GLO > MIDI 2.6) */
             song.g[i] = GP[i].def;
     song.solo = 0;
     song.octave = 0;
     sync_reload = 1;
     ui.force = 1;
+}
+
+/* SAVE > BOUNCE > GO (bounce.c); 0: it does not fit */
+UI_SMALL static int bounce_go(void)
+{
+    static const uint8_t CUT[5] = {0, 0, 113, 106, 100};    /* 8, 5.6, 4.2 kHz */
+    uint32_t n;
+    fm1_irq_off();
+    memset(&bnc, 0, sizeof bnc);
+    bnc.slot = (uint8_t)clamp(song.g[G_BSLOT], 0, SMP_USER_SLOTS - 1);
+    bnc.as = (uint8_t)song.g[G_BAS];
+    bnc.bars = (uint8_t)(1u << (song.g[G_BBARS] & 3));
+    bnc.dec = (uint8_t)bounce_plan(bnc.bars, &n);
+    bnc.chop = (n / 16u) & ~1u;
+    bnc.len = bnc.as == BA_CHOPS ? bnc.chop * 16u : n + BN_X;
+    tsvf_coef(&bnc.c, CUT[bnc.dec] << 8, 0);
+    if (bnc.dec) {
+        bnc.st = BN_WAIT;
+        if (!song.playing)
+            transport_req = 1;
+    }
+    fm1_irq_on();
+    return bnc.dec != 0;
 }
 
 UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
@@ -540,6 +572,10 @@ UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
         up_ui(slot - 1u, ui.uslot);
         return;
     }
+    if (pg->graph == GR_PATCH) {
+        patch_knob(slot, steps);
+        return;
+    }
     if (pg->graph == GR_SLOTS && slot == 1u) {           /* 2.6: KNOB 2 ERASE, a GO button (the slot KNOB 1 picks) */
         if (steps <= 0)
             return;
@@ -556,7 +592,7 @@ UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
     d = page_desc(pg, slot, &vp);
     if (!d || !vp || d->max == d->min)
         return;
-    v = d->names == ESYNC_NAMES || d->names == N_IBITS || d->names == N_IRATE ? names_turn(d, *vp, steps)   /* (a name a detent) */
+    v = d->names == ESYNC_NAMES || d->names == N_IBITS || d->names == N_IRATE || d->names == N_DRTUNE ? names_turn(d, *vp, steps)   /* (a name a detent) */
                                     : clamp(*vp + accel(EN_K1 + slot, steps, d->names ? 0 : d->max - d->min), d->min, d->max);
     *vp = (int16_t)v;
     if (pg->scope != SC_GLOBAL && p_lockable(id))
@@ -565,12 +601,16 @@ UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
         ml_knob(TSEL, id);                                /* MIDI LEARN: this parameter (2.6) */
     if (!v)
         return;
-    if (pg->scope == SC_GLOBAL && (id == G_LOAD || id == G_SAVE || id == G_CLRSEQ || id == G_INITSND || id == G_NEWPRJ) &&
+    if (pg->scope == SC_GLOBAL && (id == G_LOAD || id == G_SAVE || id == G_CLRSEQ || id == G_INITSND || id == G_NEWPRJ ||
+                                     (id == G_BGO && !bnc.st)) &&
         ui.arm != id) {                                   /* one detent arms, a second one within ~1.5 s acts */
         *vp = 0;
         ui.arm = (uint8_t)id;
         ui.arm_t = 90;
-        ui_say("AGAIN: ", d->label);
+        if (id == G_BGO && usr_nz[song.g[G_BSLOT] & 3])
+            ui_say("AGAIN REPLACES ", N_BSLOT[song.g[G_BSLOT] & 3]);
+        else
+            ui_say("AGAIN: ", d->label);
         return;
     }
     ui.arm = 0;
@@ -584,6 +624,15 @@ UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
     case G_SAVE:
         *vp = 0;
         project_save((uint32_t)song.g[G_SLOT] - 1u);
+        break;
+    case G_BGO:
+        *vp = 0;
+        if (bnc.st)
+            bnc.st = bnc.st < BN_DONE ? BN_DROP : bnc.st;       /* (again meanwhile: no, after all) */
+        else if (rec_wait || song.rec || arrangement_enabled)
+            ui_message("STOP REC / SONG FIRST");
+        else if (!bounce_go())
+            ui_message("TOO LONG: FEWER BARS");
         break;
     case G_CLRSEQ:
         *vp = 0;
@@ -608,7 +657,7 @@ UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
         }
 #endif
         project_new();
-        ui_message("NEW LOOP, A-D KEPT");
+        ui_message("NEW LOOP, A-H KEPT");
         break;
     default:
         break;
@@ -782,8 +831,8 @@ UI_SMALL static void layer_tap(uint32_t layer)
         break;
     case LY_ERASE:
     case LY_STEP:
-        if (on_drum_page()) {                             /* DRUMS: GRID -> KIT -> SOUND (2.7) */
-            drum_page = (uint8_t)((drum_page + 1u) % 3u);
+        if (on_drum_page()) {                             /* DRUMS: GRID -> KIT -> SOUND (2.7) -> SENDS */
+            drum_page = (uint8_t)((drum_page + 1u) % drum_pages());
             ui.force = 1;
             break;
         }

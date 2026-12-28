@@ -68,6 +68,8 @@ static const icon_map_t ICON_MAP[] = {
     {"NOTE", ICON_PITCH}, {"PITCH", ICON_PITCH}, {"FORCE", ICON_ACCENT}, {"STEP", ICON_STEPS}, {"FLAG", ICON_ACCENT}, {"ACC", ICON_ACCENT}, {"SLD", ICON_SLIDE}, {"USB", ICON_MIDI},
     {"TRACK", ICON_MIX},                  /* TRACKS page (LEVEL, LEN, PAN: above) */
     {"SLCR", ICON_SLICE}, {"PAT", ICON_STEPS}, {"DEPTH", ICON_MIX},   /* SLICER page (RATE: param_icon) */
+    {"TAPE", ICON_LOOP}, {"TOREV", ICON_REVERB}, {"THROW", ICON_DELAY}, {"ROOM", ICON_REVERB}, {"LOW", ICON_SUB},   /* FX > */
+    {"DIRT", ICON_DRIVE}, {"MIC", ICON_VOICE}, {"AIR", ICON_NOISE}, {"WIDTH", ICON_PAN},   /* DUB, CHURCH, SPACE; INSERT SUB */
 };
 
 UI_SMALL static uint32_t icon_for_label(const char *l)

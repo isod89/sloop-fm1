@@ -456,7 +456,7 @@ static volatile uint8_t vis_hit, vis_kick_hit, vis_note[NTRK];
 static void trk_note_on(track_t *t, uint32_t note, uint32_t vel)
 {
     uint32_t any = 0, i, mode = (uint32_t)t->p[P_VOICE];
-    if (trk_silent(t))
+    if (trk_shut(t))
         return;                                         /* MUTE, or another track soloed */
     vis_hit |= (uint8_t)(1u << ((uint32_t)(t - trk) & 3u));
     vis_note[(uint32_t)(t - trk) & 3u] = (uint8_t)note;
@@ -772,6 +772,16 @@ static int32_t env_tick(track_t *t, voice_t *v)
 }
 
 /* render one block of a part into out (cleared here); returns the voices rendered */
+/* TEMPER (GLO > TUNING, SPOOL), in 1/4096 (1 ct = 2.367), a note: PURE, each interval over the track's ROOT as strings and
+ * voices tune it (16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 16/9 15/8): a drone's chord stands still, no beating;
+ * LOOSE, every note up to 14 cents off, as an old mellotron */
+static __attribute__((noinline)) int32_t temper(const track_t *t, const voice_t *v)
+{
+    static const int8_t PURE[12] = {0, 28, 9, 37, -32, -5, -23, 5, 32, -37, -9, -28};
+    if (song.g[G_TEMPER] == 1)
+        return PURE[(uint32_t)((v->pitch16 >> 4) - t->p[P_ROOT] + 120) % 12u];
+    return ((int32_t)((v->age * 0x9E3779B1u + (uint32_t)v->fine * 0x85EBCA6Bu) >> 24) - 128) >> 2;
+}
 static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
 {
     const engine_t *e = ENGINES[t->engine];
@@ -867,7 +877,7 @@ static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
             m.pitch16 = clamp(pitch, 0, 2047);
             m.inc = pitch_inc(m.pitch16);
             q = (q & 255) * 3792 >> 16;                 /* the fraction, as fine (1/16 st = 14.8) */
-            m.fine = v->fine + tune_fine + q;
+            m.fine = v->fine + tune_fine + q + (song.g[G_TEMPER] ? temper(t, v) : 0);
             if (m.fine)                                 /* unison detune, fine tune and the fraction */
                 m.inc += (uint32_t)((int32_t)(m.inc >> 12) * m.fine);
         }

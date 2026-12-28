@@ -63,7 +63,7 @@ static void fm6_bank_scan(void)
     fm6_bank_read = fm6_bank_get;
 }
 
-static void fm6_bank_boot(void) { fm6_bank_scan(); }   /* persist_boot */
+
 
 /* the parts on a bank slot hear the bank as it is now (fm6_poll reloads them); a factory patch, or the
  * track's own, stays */
@@ -110,3 +110,5 @@ static int fm6_bank_put(uint32_t k, const uint8_t *pk)
     fm6_bank_changed();
     return 0;
 }
+
+static void fm6_bank_boot(void) { fm6_bank_scan(); fm6_bank_store = fm6_bank_put; }   /* persist_boot */

@@ -67,6 +67,48 @@ static int side_tests(void)                          /* 2.7: the side record (pr
     return bad;
 }
 
+/* SPOOL: eight sections in nine sectors. Saves and erases in any order, some cut off at any write by the power: every
+ * section always reads back as its last whole save, and A..D stay where SLOOP 2.8.5 looks while there is room */
+static int pool_tests(void)
+{
+    static uint8_t want[ST_NSECT][3816], buf[3816], got[3816];
+    static int len[ST_NSECT];
+    int bad = 0, wrong = 0, torn = 0, home = 1;
+    uint32_t i, k, r = 12345;
+#define RN(n) ((r = r * 1103515245u + 12345u) >> 8) % (n)
+    memset(nor, 0xFF, sizeof nor);
+    for (i = 0; i < ST_NSECT; i++)
+        len[i] = -1;                                 /* nothing yet */
+    for (k = 0; k < 6000; k++) {
+        uint32_t s = RN(ST_NSECT), n = RN(8) ? sizeof buf : 0u, j;   /* (n 0: SECTION > ERASE) */
+        if (k < 200)
+            s &= 3u;                                 /* (A..D only first) */
+        for (j = 0; j < sizeof buf; j += 1u + RN(40))
+            buf[j] = (uint8_t)r;
+        fail_after = RN(4) ? -1 : (int)(RN(17));
+        if (st_save(st_section(s), buf, n) == 0) {
+            memcpy(want[s], buf, n);
+            len[s] = (int)n;
+        } else {
+            torn++;
+        }
+        fail_after = -1;
+        for (i = 0; i < ST_NSECT; i++) {
+            int g = st_load(st_section(i), got, sizeof got);
+            wrong += g != len[i] || (g > 0 && memcmp(got, want[i], (size_t)g));
+        }
+        if (k < 200) {                               /* as 2.8.5: type, copy number and sector */
+            st_hdr_t h;
+            home &= st_current(st_section(s), &h) < 2 && st_sector(st_section(s), 1) == 0x98000u + s * 0x2000u;
+        }
+    }
+    bad += check("sections: 6000 saves, each reads back", wrong == 0);
+    bad += check("sections: some were cut off by the power", torn > 500);
+    bad += check("sections: A..D alone stay in their own sectors", home);
+    return bad;
+#undef RN
+}
+
 int main(void)
 {
     char a[600], b[600], got[600];
@@ -125,11 +167,12 @@ int main(void)
             for (c = 0; c < 2u; c++) {
                 uint32_t a = st_sector(o, c);
                 int data = a >= 0x97000u && a + 4096u <= 0xA0000u, ups = a >= 0xDC000u && a + 4096u <= 0xE0000u;
-                int glob = a >= 0xFC000u && a + 4096u <= 0xFF000u, fm6 = a >= 0xE5000u && a + 4096u <= 0xE7000u;
+                int glob = a >= 0xFB000u && a + 4096u <= 0xFF000u, fm6 = a >= 0xE5000u && a + 4096u <= 0xE7000u;
                 inside &= (data || ups || glob || fm6) && !(a & 0xFFFu);
                 for (o2 = 0; o2 < OBJ_COUNT; o2++)
                     for (c2 = 0; c2 < 2u; c2++)
-                        if ((o2 != o || c2 != c) && st_sector(o2, c2) == a)
+                        if ((o2 != o || c2 != c) && st_sector(o2, c2) == a &&
+                            (st_home(o) == ST_POOL || st_home(o2) == ST_POOL))   /* (the sections share theirs: pool_tests) */
                             apart = 0;
             }
         bad += check("data stays in the Felucca regions (autosave too)", inside);
@@ -166,6 +209,7 @@ int main(void)
                      st_load(OBJ_PROJECT0 + 2u, got3, sizeof got3) == (int)sizeof a2 && !memcmp(got3, a2, sizeof a2));
     }
     bad += side_tests();
+    bad += pool_tests();
     printf("%s\n", bad ? "STORAGE TEST FAILED" : "storage test passed");
     return bad != 0;
 }

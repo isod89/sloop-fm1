@@ -140,6 +140,8 @@ static const preset_t DIGITAL_PRESETS[] = {
     {"TUBE BELL", {4, 6, 1, 13, 50, 90, 0, 0}, {0, 100, 0, 90}, 0, 0, FX(0, 10, 25, 50)},
     {"FM PLUCK", {4, 2, 1, 3, 70, 15, 0, 0}, {0, 78, 0, 54}, 0, 0, FX(0, 10, 28, 30)},
     {"FM GRAND", {4, 1, 2, 12, 60, 40, 10, 0}, {0, 90, 20, 60}, 0, 0, FX(0, 20, 14, 30)},
+    /* SPOOL: off a worn tape (INSERT TAPE) */
+    {"WORN EP", {4, 1, 1, 14, 22, 30, 0, 0}, {0, 88, 30, 52}, 0, 0, FX(6, 20, 8, 22), XP(P_ITYPE + 1, 12, P_IA + 1, 70, P_IB + 1, 50, P_IC + 1, 90)},
 };
 
 /* (after Clipper 1.2) UNISON (voice.c unison_spread): the four operators moved together by r (Q32) of a turn of

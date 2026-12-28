@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* Compact 240 x 240 song-order editor. All changes and flash saves require
- * stopped transport. The four existing project slots are sections A..D. */
+ * stopped transport. The project slots are sections A..H. */
 static uint8_t song_cursor, song_store_armed, song_load_armed;
 static uint32_t song_store_t;   /* when REC or OCT+ asked for its confirmation (ms) */
 UI_SMALL static int on_song_page(void) { return !ui.home && cur_page()->scope == SC_SONG; }
@@ -142,7 +142,7 @@ UI_SMALL static void song_screen_input(uint32_t pressed, uint32_t home)
             continue;
         }
         if (song.playing || transport_req) { ui_message("STOP FIRST"); continue; }
-        if (k == 1) arrangement.entry[song_cursor].scene = (uint8_t)clamp(arrangement.entry[song_cursor].scene + steps, 0, 3);
+        if (k == 1) arrangement.entry[song_cursor].scene = (uint8_t)clamp(arrangement.entry[song_cursor].scene + steps, 0, ARR_SCENES - 1);
         if (k == 2) arrangement.entry[song_cursor].bars = (uint8_t)clamp(arrangement.entry[song_cursor].bars + steps, 1, 64);
         if (k == 3) {
             arrangement.count = (uint8_t)clamp(arrangement.count + steps, 1, ARR_STEPS);

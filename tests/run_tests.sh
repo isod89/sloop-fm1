@@ -78,6 +78,16 @@ $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/font_test" tests/font_test.c
 run "the screen font at 1 bit a pixel: every glyph, the same pixels as 2.5" "$OUT/font_test"
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/punch_test" tests/punch_test.c -lm
 run "punch-in FX: 27 effects (11 on the black keys), bounded, dry after release, FX-held keys" "$OUT/punch_test" "$OUT/punch-fx.wav"
+$CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/space_test" tests/space_test.c -lm
+run "dub and drone: the tape echo, throws, DUB cuts, drum sends, AIR, INSERT SUB, the church, WIDTH" "$OUT/space_test"
+$CC -O1 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/tables_test" tests/tables_test.c -lm
+run "SPOOL: the sine and FM6 tables built at power-on hold every value as designed" "$OUT/tables_test"
+$CC -O1 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/feel_test" tests/feel_test.c -lm
+run "SPOOL: FEEL (each drum sound early, late, its swing; HUMAN), step CHANCE and 2ND TIME" "$OUT/feel_test"
+$CC -O1 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/sections_test" tests/sections_test.c -lm
+run "SPOOL: eight sections, saved and loaded while playing, track picks, drum LEVEL / PAN, the click's level" "$OUT/sections_test"
+$CC -O1 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o "$OUT/bounce_test" tests/bounce_test.c -lm
+run "SPOOL: BOUNCE, the loop into a sample slot: a bed in time, a sound, 16 chops; no seam, nothing lost" "$OUT/bounce_test"
 $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/fx251_test" tests/fx251_test.c -lm
 run "after Felucca 1.4 / 1.5: INSERT, filter TYPE, ENV SYNC, LFO 2, drum mutes, MIDI LEARN" "$OUT/fx251_test"
 

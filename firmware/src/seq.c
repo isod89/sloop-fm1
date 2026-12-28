@@ -1156,6 +1156,7 @@ static int project_empty(void)
 static int p_lockable(uint32_t id)
 {
     return id <= P_LD_AMP || id == P_SGATE || (id >= P_DIST && id <= P_REV) || id == P_GLIDE || id == P_PAN ||
+           id == P_APROB ||                 /* (SPOOL: a step's CHANCE, step_chance) */
            id == P_DETUNE || (id >= P_SLCR && id <= P_SLDEPTH) || (id >= P_E0 && id <= P_E7) || id == P_TFLT ||
            (id >= P_IA && id <= P_IMIX);   /* 2.6: the INSERT's values and MIX */
 }
@@ -1294,10 +1295,27 @@ static volatile uint8_t fill_arm;            /* GLO + key 10: the next bar is a 
 static uint8_t fill_bar_on;                  /* that bar, while it plays (the ISR) */
 static uint8_t fill_now;                     /* this block is a fill: fill_held || fill_bar_on, read once a block */
 static uint32_t fill_last_bar = 0xFFFFFFFFu; /* clk_beat / 4 of the last bar seen (events_block) */
-static uint32_t step_plays(const track_t *t, uint32_t idx)   /* its condition holds now (3: as normal) */
+/* SPOOL, a step's CHANCE, 0 .. 127 (always): a lock on the ARP's PROB, which it is for the ARP's notes too */
+static uint32_t step_chance(const track_t *t, uint32_t idx)
 {
-    uint32_t c = step_fill(t, idx);
-    return c == FC_FILL ? fill_now : c == FC_NOFILL ? !fill_now : 1u;
+    int k = lock_find(t, idx % NSTEP, P_APROB, 0);
+    return k < 0 ? 127u : (uint32_t)t->lock[k].val & 127u;
+}
+static void step_chance_set(track_t *t, uint32_t idx, int32_t v)
+{
+    if (v >= 127)
+        lock_del(t, idx, P_APROB);
+    else
+        lock_set(t, idx, P_APROB, v);
+}
+/* step abs of the count since PLAY: its condition holds, and the dice let it (no dice without a CHANCE) */
+static uint32_t step_plays(const track_t *t, uint32_t abs)
+{
+    uint32_t len = t->p[P_SLEN] > 0 ? (uint32_t)t->p[P_SLEN] : 1u, idx = abs % len, c = step_fill(t, idx), v;
+    if (c == FC_FILL ? !fill_now : c == FC_NOFILL ? fill_now : c == FC_2ND && !(abs / len & 1u))
+        return 0;
+    v = step_chance(t, idx);
+    return v == 127u || (rng() & 127u) < v;
 }
 
 static void steps_clear(track_t *t)           /* an empty pattern (synth: REST steps, drums: no lane); no lock, no nudge, no condition */
@@ -2467,6 +2485,17 @@ static volatile uint8_t chain_sec[CHAIN_MAX];
 static volatile uint8_t chain_n, chain_i;          /* entries; the one playing (or asked for) */
 static volatile uint8_t chain_bars;                /* the bars it plays */
 static uint32_t section_bars(uint32_t s);         /* project.c (arranger_scene.c) */
+/* TRACK PICKS (SAVE held + KNOB 1..4): one track's pattern from another section, the rest plays on. trk_req: the
+ * section + 1 asked for, on the next bar (0 none); trk_sec: the one each track's pattern last came from (0 none) */
+static volatile uint8_t trk_req[NTRK];
+static uint8_t trk_sec[NTRK];
+static void pattern_from(uint32_t k, uint32_t s); /* arranger_scene.c */
+static void trk_sec_all(uint32_t v)
+{
+    uint32_t k;
+    for (k = 0; k < NTRK; k++)
+        trk_sec[k] = (uint8_t)v, trk_req[k] = 0;
+}
 static volatile uint8_t srec;                      /* SONG REC: 0 off, 1 armed (from the next bar), 2 recording */
 static arr_entry_t srec_e[ARR_STEPS];
 static volatile uint8_t srec_n;                    /* entries so far (the last one still growing) */
@@ -2511,6 +2540,7 @@ static void srec_stop(void)
 static void seq_reset_tracks(uint32_t pos);
 static void live_block(void)                       /* once a block while playing a loop (not the song) */
 {
+    uint32_t k;
     if ((clk_beat & 3u) || (clk_beat >> 2) == live_bar)
         return;
     live_bar = clk_beat >> 2;                       /* a new bar */
@@ -2526,7 +2556,7 @@ static void live_block(void)                       /* once a block while playing
     }
     if (chain_n && live_req < 0 && live_bar >= chain_bars) {   /* the chain: this entry has played its bars */
         chain_i = (uint8_t)((chain_i + 1u) % (chain_n < CHAIN_MAX ? chain_n : CHAIN_MAX));
-        live_req = (int8_t)(chain_sec[chain_i] & 3u);
+        live_req = (int8_t)(chain_sec[chain_i] & 7u);
     }
     if (live_req >= 0) {
         uint32_t s = (uint32_t)live_req;
@@ -2543,6 +2573,11 @@ static void live_block(void)                       /* once a block while playing
                 srec_add(s);
         }
     }
+    for (k = 0; k < NTRK; k++)
+        if (trk_req[k]) {
+            pattern_from(k, trk_req[k] - 1u);
+            trk_req[k] = 0;
+        }
     if (srec == 1u && live_sec >= 0) {
         srec = 2;
         srec_n = 0;
@@ -2620,6 +2655,7 @@ static void seq_stop(void)
         srec_stop();                                /* SONG REC: the order played so far is the song */
     live_req = -1;
     chain_n = 0;
+    trk_req[0] = trk_req[1] = trk_req[2] = trk_req[3] = 0;
 #endif
     fill_held = 0;                                  /* STOP ends a fill, held or armed */
     fill_arm = 0;
@@ -2637,6 +2673,70 @@ static void seq_stop(void)
         song_restore();                            /* back to the loop you were making */
     }
 #endif
+}
+
+/* ---- FEEL (SPOOL): time that is not on the grid, as a drummer's hands or an MPC with QUANTIZE off. Each drum sound has
+ * a LATE of its own (-8 .. 7, 1/128 beats: a snare that rushes, a kick that drags) and its own share of the track's SWING
+ * (SW_*: straight hats over swung snares); a part has a LATE (GLO > FEEL). HUMAN moves every hit a little, in time and
+ * force, never twice the same way. The step fires at its earliest sound, the others wait in fl_wait. All at 0: each sound
+ * plays with its step, in the same block as without FEEL */
+#define LATE_MIN (-8)
+#define LATE_MAX 7
+#define LATE_U ((int32_t)(BEAT_U / 128u))
+enum { SW_TRACK, SW_OFF, SW_HALF, SW_MORE };
+static uint32_t fl_late[2], fl_sw;                   /* 4 bits a sound (LATE), 2 bits a sound (SW_*) */
+static int32_t drum_late(uint32_t l) { return (int32_t)((fl_late[l >> 3 & 1u] >> (4u * (l & 7u)) & 15u) ^ 8u) - 8; }
+static uint32_t drum_sw(uint32_t l) { return fl_sw >> (2u * l) & 3u; }
+static uint16_t fl_wait;                            /* the sounds of the step playing that are still to come */
+static uint32_t __attribute__((noinline)) feel_dice(uint32_t who, uint32_t abs)    /* the same all through a step, another for the next */
+{
+    uint32_t h = (abs * 32u + who + 1u) * 2654435761u;
+    h ^= h >> 15;
+    h *= 2246822519u;
+    return h ^ h >> 13;
+}
+static int32_t __attribute__((noinline)) human_t(uint32_t who, uint32_t abs)       /* up to 1/54 beat either way: 12 ms at 90 BPM */
+{
+    return song.g[G_HUMAN] ? ((int32_t)(feel_dice(who, abs) & 255u) - 128) * song.g[G_HUMAN] * 3 : 0;
+}
+static uint32_t __attribute__((noinline)) human_v(uint32_t who, uint32_t abs, uint32_t vel)    /* .. and up to a fifth softer or harder */
+{
+    int32_t v = (int32_t)vel;
+    if (song.g[G_HUMAN])
+        v = clamp(v + v * ((int32_t)(feel_dice(who, abs) >> 8 & 255u) - 128) * song.g[G_HUMAN] / 81280, 1, 127);
+    return (uint32_t)v;
+}
+static int32_t __attribute__((noinline)) lane_at(const track_t *t, uint32_t l, uint32_t abs)   /* sound l of step abs: units after its step */
+{
+    int32_t o = drum_late(l) * LATE_U + human_t(l, abs);
+    uint32_t w = drum_sw(l);
+    if (w && (abs & 1u) && swings(trk_div(t))) {
+        int32_t sw = (int32_t)swing_units(t->p[P_SSWING] + song.g[G_SWING], div_units(trk_div(t)));
+        o += w == SW_MORE ? sw / 2 : w == SW_HALF ? -sw / 2 : -sw;
+    }
+    return o;
+}
+static uint32_t feel_on(void)                       /* the drums have a feel */
+{
+    return (uint32_t)song.g[G_HUMAN] | fl_late[0] | fl_late[1] | fl_sw;
+}
+static void drum_hit(track_t *t, const dstep_t *s, uint32_t l, uint32_t abs)
+{
+    uint32_t v = human_v(l, abs, lvl_vel(dstep_lvl(s, l), 100));
+    trk_note_on(t, LANE_NOTE[l], v);
+    seq_out_on(t, LANE_NOTE[l], v);
+}
+/* the sounds whose time has come: pos, units since their step's own time (all: the next step is here) */
+static void feel_due(track_t *t, int32_t pos, int all)
+{
+    const dstep_t *s = &t->dstep[t->seq_idx % NSTEP];
+    uint32_t l, m = fl_wait;
+    for (l = 0; m; l++, m >>= 1)
+        if ((m & 1u) && (all || lane_at(t, l, t->seq_abs) <= pos)) {
+            fl_wait &= (uint16_t)~(1u << l);
+            if (dstep_has(s, l))
+                drum_hit(t, s, l, t->seq_abs);
+        }
 }
 
 /* the velocity of note i of synth step s */
@@ -2717,11 +2817,11 @@ static void seq_step(track_t *t, const step_t *s, uint32_t slen, uint32_t skip)
     for (i = 0; i < s->n; i++)
         if (!((skip >> i) & 1u)) {
             if (slide_in)
-                trk_note_on(t, s->note[i], step_vel(s, i));
+                trk_note_on(t, s->note[i], human_v(20u + i, t->seq_abs, step_vel(s, i)));
             else                                    /* (STRUM: a chord's notes one after the other) */
-                trk_note_chord(t, s->note, s->n, i, step_vel(s, i));
+                trk_note_chord(t, s->note, s->n, i, human_v(20u + i, t->seq_abs, step_vel(s, i)));
             if (!slide_in || !(mo_set[trk_index(t) % NTRK][s->note[i] >> 5] & (1u << (s->note[i] & 31u))))
-                seq_out_on(t, s->note[i], step_vel(s, i));   /* (a slide into the same note: one MIDI note) */
+                seq_out_on(t, s->note[i], human_v(20u + i, t->seq_abs, step_vel(s, i)));   /* (a slide into the same note: one MIDI note) */
         }
     if (slide_in)                                   /* release what is not held over */
         for (i = 0; i < t->seq_n; i++) {
@@ -2746,11 +2846,13 @@ static void drum_step(track_t *t, const dstep_t *s, uint32_t skip)
 {
     uint32_t l, m = dstep_mask(s) & ~skip & ~roll_lanes(t) & ~(uint32_t)drum_mute;
     seq_out_track_off(t);                           /* the last step's hits end here */
+    if (feel_on()) {
+        fl_wait = (uint16_t)m;                      /* (feel_due, in this block) */
+        return;
+    }
     for (l = 0; m; l++, m >>= 1)
-        if (m & 1u) {
-            trk_note_on(t, LANE_NOTE[l], lvl_vel(dstep_lvl(s, l), 100));
-            seq_out_on(t, LANE_NOTE[l], lvl_vel(dstep_lvl(s, l), 100));
-        }
+        if (m & 1u)
+            drum_hit(t, s, l, t->seq_abs);
 }
 
 /* ratchets: the further hits of the playing step's notes / lanes, each at its share of the step */
@@ -2764,9 +2866,12 @@ static void seq_ratchets(track_t *t, uint32_t into, uint32_t slen)
         uint32_t m = dstep_mask(s) & ~roll_lanes(t) & ~(uint32_t)drum_mute;
         for (i = 0; m; i++, m >>= 1) {
             uint32_t hits = 1u + dstep_rat(s, i), h, done;
-            if (!(m & 1u) || hits == 1u)
+            int32_t in = (int32_t)into;
+            if (!(m & 1u) || hits == 1u || ((fl_wait >> i) & 1u))
                 continue;
-            h = into * hits / slen;
+            if (feel_on())                              /* (FEEL: into, from its own hit) */
+                in = clamp(in - lane_at(t, i, t->seq_abs), 0, (int32_t)slen);
+            h = (uint32_t)in * hits / slen;
             done = (t->rat_lanes >> (2u * i)) & 3u;
             if (h > done && h < hits) {
                 t->rat_lanes = (t->rat_lanes & ~(3u << (2u * i))) | h << (2u * i);
@@ -2803,10 +2908,29 @@ static void seq_ratchets(track_t *t, uint32_t into, uint32_t slen)
 
 /* the nudge of grid step abs of track t, in units of a step slen long: where in its own step it fires
  * (micro >= 0), or how far before its step (micro < 0, as a negative number) */
-static int32_t micro_units(const track_t *t, uint32_t abs, uint32_t slen)
+static int32_t __attribute__((noinline)) micro_units(const track_t *t, uint32_t abs, uint32_t slen)
 {
     int32_t m = t->micro[abs % trk_len(t) % NSTEP];
     return (int32_t)(slen / 64u) * m;                /* |m| <= 32: fits */
+}
+/* .. and when it fires: its nudge and the FEEL, a part's LATE and HUMAN; the drums' at their earliest sound. Always
+ * after the step before it began and before its own end */
+static int32_t step_at(const track_t *t, uint32_t abs, uint32_t slen)
+{
+    int32_t f = 0, lim = (int32_t)(slen - slen / 16u);
+    if (!is_drum(t)) {
+        f = song.g[G_LATE1 + trk_index(t)] * LATE_U + human_t(16u + trk_index(t), abs);
+    } else if (feel_on()) {
+        uint32_t l, m = dstep_mask(&t->dstep[abs % trk_len(t) % NSTEP]);
+        f = m ? 0x7FFFFFFF : 0;
+        for (l = 0; m; l++, m >>= 1)
+            if (m & 1u) {
+                int32_t a = lane_at(t, l, abs);
+                f = a < f ? a : f;
+            }
+        f = clamp(f, -lim, 0);                       /* (none early: with the step; its locks come on time) */
+    }
+    return f ? clamp(micro_units(t, abs, slen) + f, -lim, lim) : micro_units(t, abs, slen);
 }
 
 /* The steps fire in order, one a block at most, each at its nudged time (micro: 1/64 of a step early
@@ -2825,8 +2949,11 @@ static void seq_tick(track_t *t, uint32_t adv)
         else
             t->seq_off -= adv;
     }
-    if (!song.playing)
+    if (!song.playing) {
+        if (is_drum(t))
+            fl_wait = 0;
         return;
+    }
     abs = trk_grid(t, &into, &slen);
     {
         uint32_t div = trk_div(t);
@@ -2836,11 +2963,11 @@ static void seq_tick(track_t *t, uint32_t adv)
     }
     if (t->seq_abs == SEQ_NONE) {                    /* PLAY: the step the grid is in (nudged late: once there) */
         nabs = abs;
-        fire = micro_units(t, nabs, slen) <= (int32_t)into;
+        fire = step_at(t, nabs, slen) <= (int32_t)into;
     } else {
         int32_t mu;
         nabs = t->seq_abs + 1u;
-        mu = micro_units(t, nabs, slen);
+        mu = step_at(t, nabs, slen);
         if (abs == nabs)
             fire = mu <= (int32_t)into;              /* its own step: past its nudge (early: due already) */
         else if (abs + 1u == nabs)
@@ -2850,6 +2977,8 @@ static void seq_tick(track_t *t, uint32_t adv)
         /* (abs + 1 == seq_abs: SWING turned up inside a played odd step: nothing until the grid is back) */
     }
     if (fire) {                                      /* a new step: one a block at most */
+        if (is_drum(t) && fl_wait)
+            feel_due(t, 0, 1);                       /* (FEEL: what the last one still owes) */
         t->seq_abs = nabs;
         idx = nabs % len;
         t->seq_idx = (uint16_t)idx;
@@ -2859,7 +2988,7 @@ static void seq_tick(track_t *t, uint32_t adv)
             t->pass++;                               /* a new pass of the loop (recording: one undo) */
         if (erasing(t))
             erase_step(t, idx);                      /* EDIT + key held: gone as it passes */
-        t->seq_skip = (uint8_t)!step_plays(t, idx);
+        t->seq_skip = (uint8_t)!step_plays(t, nabs);
         if (t->seq_skip) {                           /* its fill condition fails: as a REST with no lock */
             lock_step(t, NSTEP);                     /* (no step has locks there: the bases are back) */
             t->rskip_lanes = 0;
@@ -2891,11 +3020,13 @@ static void seq_tick(track_t *t, uint32_t adv)
     }
     /* the ratchets of the step playing, timed from where it fired (its hits ride with its nudge) */
     if (t->seq_abs == abs)
-        rel = (int32_t)into - micro_units(t, abs, slen);
+        rel = (int32_t)into - (is_drum(t) ? micro_units(t, abs, slen) : step_at(t, abs, slen));
     else if (t->seq_abs == abs + 1u)
-        rel = (int32_t)into - ((int32_t)slen + micro_units(t, abs + 1u, slen));
+        rel = (int32_t)into - ((int32_t)slen + (is_drum(t) ? micro_units(t, abs + 1u, slen) : step_at(t, abs + 1u, slen)));
     else
         rel = (int32_t)into;
+    if (is_drum(t) && fl_wait)
+        feel_due(t, rel, (int32_t)(abs - t->seq_abs) > 0);
     if (t->seq_abs != SEQ_NONE)
         seq_ratchets(t, rel < 0 ? 0u : (uint32_t)rel, slen);
 }

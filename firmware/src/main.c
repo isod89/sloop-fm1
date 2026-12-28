@@ -167,6 +167,7 @@ UI_SMALL static void fm1_fault(const fm1_crash_t *c)
 UI_SMALL static void felucca_init(void)
 {
     uint32_t i;
+    tables_init();                            /* SINE and FM6's: before any sound or picture (dsp.c) */
     for (i = 0; i < G_COUNT; i++)
         song.g[i] = GP[i].def;
     fm6_init();                               /* every part's FM6 patch: the init voice */
@@ -193,6 +194,7 @@ UI_SMALL static void felucca_init(void)
     song.g[G_DRMAP] = midi_set[7];                   /* (2.7) GLO > MIDI 3: DR MAP */
     song.g[G_CLKOUT] = midi_set[9];                  /* (2.7) GLO > MIDI 3: CLK OUT */
     song.g[G_RMCH] = midi_set[8];                    /* (2.7) GLO > MIDI 3: REMOTE */
+    song.g[G_CLICK] = (int16_t)(click_x ^ CLICK_DEF);
     song.g[G_FXFADE] = fxfade;                        /* (2.7.2) GLO > MASTER 2: the punch-in FX fade */                    /* (2.7) GLO > MIDI 3: FX CH */   /* settings of the FM-1) */
     layers_init();                            /* the panel's layer buttons for the keys (ui_layers.c) */
     go_home();
@@ -355,6 +357,7 @@ UI_SMALL static void fm1_main(void)
         felucca_dbg.stage = 8;
         autosave_tick();                                /* the working project into flash, when quiet */
 #if FELUCCA_ARRANGER
+        bounce_poll();                                  /* SAVE > BOUNCE: its recording into the slot */
         sections_flush();                               /* live sections / the recorded song, when quiet */
 #endif
         felucca_dbg.stage = 9;

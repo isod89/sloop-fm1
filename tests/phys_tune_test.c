@@ -108,6 +108,8 @@ int main(void)
             host_preset(&trk[0], ENGI_PHYS, pi);
             trk[0].p[P_AMODE] = 0, trk[0].p[P_DLY] = trk[0].p[P_REV] = 0, trk[0].p[P_VOICE] = V_POLY;
             trk[0].p[P_LD_PIT] = 0;                        /* (no vibrato) */
+            trk[0].p[P_DIST] = trk[0].p[P_ITYPE] = 0;      /* (FEEDBACK: a fuzz hides the low notes' fundamental; its INSERT's
+                                                            * own strings: space_test.c, within 3 cents) */
             for (b = 0; b < 16; b++)
                 mix_block(o, CTL);
             trk_note_on(&trk[0], n, 100);

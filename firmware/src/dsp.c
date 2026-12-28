@@ -20,6 +20,38 @@ static inline int32_t clamp(int32_t v, int32_t lo, int32_t hi) { return v < lo ?
 #define MULQ12R(x, g, k) \
     ((((x) >> (k)) * (g) + ((((x) & ((1 << (k)) - 1)) * (g) + (1 << ((k) - 1))) >> (k)) + (1 << (11 - (k)))) >> (12 - (k)))
 
+/* the two big tables, built once at power-on (SPOOL: 6 KB of program space for other things): one turn of a sine, Q15,
+ * and FM6's 2^(i / 1024) - 1, Q30. Recurrences in Q62: every value as the generator's (tests/tables_test.c). In .lowram:
+ * the pool must keep 8 KB spare (tools/build.py) */
+static int16_t SINE[1025] __attribute__((section(".lowram")));
+static uint32_t FM6_EXP2[1025] __attribute__((section(".lowram")));
+static uint64_t mulhi64(uint64_t a, uint64_t b)              /* a * b / 2^64 */
+{
+    uint64_t al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
+    uint64_t m = ah * bl + ((al * bl) >> 32), n = al * bh + (uint32_t)m;
+    return ah * bh + (m >> 32) + (n >> 32);
+}
+static void tables_init(void)
+{
+    uint64_t s = 0, d = SINE_S1, e = 1ull << 62;
+    uint32_t i;
+    for (i = 0; i <= 1024u; i++) {
+        FM6_EXP2[i] = (uint32_t)((e + (1ull << 31)) >> 32) - (1u << 30);
+        e += mulhi64(e, EXP2_STEP);
+        if (i <= 256u) {                                     /* a quarter, then mirrored */
+            int16_t v = (int16_t)(((s >> 15) * 32767u + (1ull << 46)) >> 47);
+            SINE[i] = SINE[512u - i] = v;
+            SINE[512u + i] = SINE[1024u - i] = (int16_t)-v;
+            s += d;
+            d -= mulhi64(s, SINE_K) << 2;                    /* s[i+1] - s[i] falls by (2 - 2 cos) s[i] */
+        }
+    }
+}
+#if defined(__APPLE__) || defined(__linux__)
+__attribute ((constructor)) static void tables_host(void) { tables_init(); }     /* the tests: before main (not
+                                                      * __attribute__: tests/hostsim.c takes that word away) */
+#endif
+
 /* sine, linearly interpolated between the 1024 table points (plain lookup: THD -55 dB) */
 static inline int32_t sine_i(uint32_t ph)
 {

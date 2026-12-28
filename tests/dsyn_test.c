@@ -7,6 +7,7 @@
  *   DSYN_LIST / GET / PUT (a sound, the name, a factory copy) / PLAY (queued, played by the audio block) / STORE
  *   (no flash here: rc 4) */
 #define main hostsim_main
+#define DS_KITS_PLAIN          /* (the kits as designed too: DS_KITS) */
 #include "hostsim.c"
 #undef main
 static struct { uint8_t force; } ui;
@@ -57,7 +58,7 @@ static void voice_render(int32_t *o, const dsnd_t *snd, uint32_t crush, uint32_t
     static dsv_t v;
     uint32_t blk;
     rng_state = 0x1234567u;                             /* (the noise's seed) */
-    ds_on(&v, snd, crush, DS_LANE_NOTE[l], 110, 0, 4u);   /* (as designed: TUNE 0, DECAY 0) */
+    ds_on(&v, snd, 0, crush, DS_LANE_NOTE[l], 110, 0, 4u);   /* (as designed: TUNE 0, DECAY 0) */
     for (blk = 0; blk < 120u; blk++)
         if (!ds_render(&v, o + blk * CTL, CTL))
             memset(o + blk * CTL, 0, CTL * sizeof(int32_t));
@@ -134,6 +135,18 @@ int main(void)
     for (k = 0; k < DSU_N; k++)
         ok &= !memcmp(dsu.k[k].s, DS_KITS[DSU_DEF[k]].s, sizeof dsu.k[k].s) && dsu.k[k].crush == DS_KITS[DSU_DEF[k]].crush &&
               !strncmp(dsu.k[k].name, DS_KITS[DSU_DEF[k]].name, 8) && dsu.k[k].src == DSU_DEF[k];
+    {   /* SPOOL: the packed factory kits = the kits as designed */
+        uint32_t same = 1;
+        dsnd_t d;
+        for (k = 0; k < DS_NKITS; k++) {
+            same &= DS_CRUSH[k] == DS_KITS[k].crush && !strcmp(DS_NAMES[k], DS_KITS[k].name);
+            for (i = 0; i < DS_LANES; i++) {
+                ds_get(k, i, &d);
+                same &= !memcmp(&d, &DS_KITS[k].s[i], sizeof d);
+            }
+        }
+        check(same, "the packed factory kits: every sound, crush and name as designed");
+    }
     check(ok && !strcmp(DS_KITS[DSU_DEF[0]].name, "808") && !strcmp(DS_KITS[DSU_DEF[3]].name, "TECHNO"),
           "never stored: SYN1..4 = 808, 909, TRAP, TECHNO");
     {
@@ -154,7 +167,7 @@ int main(void)
         TDRUM->p[P_E0] = (int16_t)(DRUM_SAMPLED + 5u);
         drum_on(38, 100);
         for (i = 0; i < NDRUM; i++)
-            act += drums.v[i].active && drums.synth[i] && drums.ds[i].d == &DS_KITS[5].s[1];
+            act += drums.v[i].active && drums.synth[i] && drums.ds[i].d == &drums.ds[i].own && !memcmp(drums.ds[i].d, &DS_KITS[5].s[1], sizeof(dsnd_t));
         check(act == 2u, "KIT = SYN3 plays its own sounds (RAM); the factory kits theirs");
     }
     /* the editor's commands */

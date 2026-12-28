@@ -38,7 +38,35 @@ typedef struct {
     uint8_t crush;               /* low nibble: bits dropped, high nibble: sample-and-hold - 1 */
     dsnd_t s[DS_LANES];
 } dkit_t;
-#include "felucca_drumkits.h"    /* DS_KITS[], DS_NKITS (tools/gen_drumkits.py) */
+#include "felucca_drumkits.h"    /* DS_NKITS, the kits packed (tools/gen_drumkits.py pack; DS_KITS[]: the tests) */
+/* every kit's name (drums.c DRUM_*); the factory synthesised ones from the sixth */
+static const char *const DRUM_KIT_NAMES[] = {"ACOUSTIC", "DEEP", "TIGHT", "BRIGHT", "DUST", DS_KIT_NAME_LIST,
+                                             "USR1", "USR2", "USR3", "USR4", "USR3+4",
+                                             "SYN1", "SYN2", "SYN3", "SYN4"};
+#define DS_NAMES (DRUM_KIT_NAMES + 5)
+/* one record on top of d: 3 bytes of which values, then those -> the next record */
+static const uint8_t *ds_rec(const uint8_t *p, uint8_t *d)
+{
+    uint32_t m = p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16, i;
+    p += 3;
+    for (i = 0; m; i++, m >>= 1)
+        if (m & 1u) {
+            if (d)
+                d[i] = *p;
+            p++;
+        }
+    return p;
+}
+/* a factory kit's sound (SPOOL: the kits packed, 11 KB in 4; ~31 short records to step over at most) */
+static void ds_get(uint32_t kit, uint32_t lane, dsnd_t *d)
+{
+    uint32_t n = DS_PK_IDX[kit % DS_NKITS][lane % DS_LANES];
+    const uint8_t *p = ds_rec(DS_PK + DS_PK_AT[lane % DS_LANES], (uint8_t *)memset(d, 0, sizeof *d));
+    while (n > 1u)
+        p = ds_rec(p, 0), n--;
+    if (n)
+        ds_rec(p, (uint8_t *)d);
+}
 
 /* GM note -> synth lane and a pitch offset in semitones */
 static const struct { uint8_t lane; int8_t semi; } DS_MAP[128 - 35] = {
@@ -83,6 +111,7 @@ typedef struct {
     int32_t held, holdn;         /* crush: sample-and-hold */
     uint8_t crush, bursts, fmode;
     int8_t dk;                   /* (2.7) the DECAY's DECAY_K steps (the CLAP's tail after its bursts) */
+    dsnd_t own;                  /* a factory kit's sound, unpacked (d points here); a SYN kit's: in dsu */
 } dsv_t;
 
 /* per-sample DECAY_K (Q16) -> per-block (CTL = 32 samples) by squaring five times */
@@ -124,14 +153,17 @@ static const int16_t DS_METAL[6] = {0, 109, 163, 259, 268, 377};
  * x3 the time, 5.4 % a step) and the holds scaled alike (Q8) */
 static const int8_t DK_IDX[8] = {-26, -17, -10, -4, 0, 6, 13, 21};
 static const uint16_t DK_SCALE[8] = {64, 102, 154, 205, 256, 358, 512, 768};
-/* tune16: the sound's TUNE in 1/16 semitones; dsel: its DECAY + 4 (0 .. 7) */
-static void ds_on(dsv_t *s, const dsnd_t *snd, uint32_t crush, uint32_t note, uint32_t vel, int32_t tune16, uint32_t dsel)
+/* tune16: the sound's TUNE in 1/16 semitones; dsel: its DECAY + 4 (0 .. 7); snd: a SYN kit's sounds, 0: the factory
+ * kit fk's */
+static void ds_on(dsv_t *s, const dsnd_t *snd, uint32_t fk, uint32_t crush, uint32_t note, uint32_t vel, int32_t tune16, uint32_t dsel)
 {
     int32_t dk = DK_IDX[dsel & 7u];
     int32_t semi;
     uint32_t lane = ds_lane(note, &semi), i;
-    const dsnd_t *d = &snd[lane];
+    const dsnd_t *d = snd ? &snd[lane] : &s->own;
     memset(s, 0, sizeof *s);
+    if (!snd)
+        ds_get(fk, lane, &s->own);
     s->d = d;
     s->crush = (uint8_t)crush;
     s->gain = (int32_t)vel * 258;
@@ -353,14 +385,15 @@ static const uint8_t DSU_DEF[DSU_N] = {0, 1, 5, 12};   /* 808, 909, TRAP, TECHNO
 static void dsu_from_factory(uint32_t k, uint32_t src)
 {
     dsu_kit_t *u = &dsu.k[k % DSU_N];
-    const dkit_t *f = &DS_KITS[src % DS_NKITS];
+    const char *nm = DS_NAMES[src %= DS_NKITS];
     uint32_t i;
     memset(u, 0, sizeof *u);
-    for (i = 0; i < 8u && f->name[i]; i++)
-        u->name[i] = f->name[i];
-    u->crush = f->crush;
-    u->src = (uint8_t)(src % DS_NKITS);
-    memcpy(u->s, f->s, sizeof u->s);
+    for (i = 0; i < 8u && nm[i]; i++)
+        u->name[i] = nm[i];
+    u->crush = DS_CRUSH[src];
+    u->src = (uint8_t)src;
+    for (i = 0; i < DS_LANES; i++)
+        ds_get(src, i, &u->s[i]);
 }
 static void dsu_defaults(void)
 {

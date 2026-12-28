@@ -24,6 +24,8 @@ static const char *const PUNCH_NAME[PUNCH_NFX] = {
 #define PX_RWD_ACC 17                     /* REWIND: speed change per sample (Q16): +1 to -3 in 0.35 s */
 #define PX_RWD_MAX (3 << 16)
 static int16_t punch_ring[PUNCH_N] __attribute__((section(".pool")));
+static volatile uint8_t transport_req;    /* (seq.c) */
+#include "bounce.c"             /* the mix into a sample slot: records into the ring too */
 static struct {
     volatile int8_t req;          /* effect asked for by the keys (-1 none), ISR keyboard_block */
     volatile uint8_t hold;        /* FX button held (UI main loop) */
@@ -236,6 +238,13 @@ static void punch_process(int32_t *l, int32_t *r, uint32_t n)
     uint32_t beat, step, echo_d, binc, fdec;
     static int32_t kl[CTL], kr[CTL];                    /* (static: the ISR stack is small) */
     tsvf_t c1, c2;
+    if (bnc.st) {                                       /* (BOUNCE has the ring) */
+        want = -1;
+        if (bnc.st > BN_WAIT) {
+            punch.cur = -1, punch.g = 0;
+            return;
+        }
+    }
     if (punch.cur != PX_FREEZE) {                       /* (2.6) the mix's level, for FREEZE (every 4th sample) */
         int32_t a = 0;
         for (i = 0; i < n; i += 4u)

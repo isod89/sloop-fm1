@@ -19,6 +19,10 @@
  *              HP, a preset loaded under the sounding notes of two parts in one block (both fade with their old
  *              sound at once, one on each core), TEXTURE (VINYL, ducked), REV THROW then ECHO THROW, the punch-in
  *              FREEZE, a pitch bend, live drum mutes, the metronome
+ *   space      INSERT SUB on every part and the drums, the tape echo into the church, a track thrown, MUTE = DUB, AIR with
+ *              the selected track changing, a drum out of the echo and one out of the reverb, WIDTH
+ *   band       a MORPH on all four tracks (its values laid over a track while it is mixed, on either core), the spring,
+ *              GLUE, TEMPR, FEEL, DRONE following the notes
  * Runs under every mode of the host double of core 1 (tests/cpu1_host.c: CORES, CHAOS, CPU1_TIMEOUT_AT) and
  * under ThreadSanitizer (tests/cpu1_modes.sh). Prints the jobs handed to core 1, to show the split happened.
  *   build/host/mix_split_test [QUICK]       QUICK: the splits 0, 15 and -1 only (the TSan run) */
@@ -29,8 +33,8 @@
 #define BLOCKS 1500u                                     /* ~2.2 s at 44.1 kHz */
 static const int32_t MASKS[] = {0, -1, 1, 2, 4, 8, 3, 5, 12, 7, 15};
 static const int32_t MASKS_QUICK[] = {0, 15, -1};
-static const char *const SCENE_NAME[] = {"formant3", "fm6x3", "phys_lfo", "mix", "fx26"};
-#define NSCENE 5u
+static const char *const SCENE_NAME[] = {"formant3", "fm6x3", "phys_lfo", "mix", "fx26", "space", "band"};
+#define NSCENE 7u
 
 static void drums_pattern(void)                          /* kick 4 on the floor, snare 4 / 12, hats, a clap */
 {
@@ -93,6 +97,37 @@ static void scene_setup(uint32_t s)
             trk[k].p[P_LD_PIT] = 40;
             chords(&trk[k], k, 4, 50 + 4 * k);
         }
+        break;
+    case 5:
+        host_preset(&trk[0], 0, 4);                      /* ANALOG */
+        host_preset(&trk[1], 7, 1);                      /* DRAWBAR */
+        host_preset(&trk[2], ENGI_FM6, 1);
+        for (k = 0; k < NTRK; k++) {
+            trk[k].p[P_ITYPE] = (int16_t)(9u + k);       /* SUB, DRONE, SMASH, TAPE */
+            trk[k].p[P_IA] = (int16_t)(40 + 25 * k);
+            trk[k].p[P_IB] = 90, trk[k].p[P_IC] = (int16_t)(127 - 30 * k), trk[k].p[P_IMIX] = 100;
+            trk[k].p[P_REV] = 70, trk[k].p[P_DLY] = 50;
+            if (k < NPART)
+                chords(&trk[k], k, 4, 45 + 5 * k);
+        }
+        song.g[G_DTAPE] = 90, song.g[G_DFDBK] = 112, song.g[G_DREV] = 60;
+        song.g[G_RTYPE] = 1, song.g[G_RLOW] = 80, song.g[G_RDIRT] = 60;
+        song.g[G_THROW] = 1, song.g[G_DCUT] = 1, song.g[G_AIR] = 90, song.g[G_WIDTH] = 40;
+        drum_noecho = 1, drum_norev = 1u << 2;
+        break;
+    case 6:
+        host_preset(&trk[0], ENGI_PHYS, 9);
+        host_preset(&trk[1], 0, 13);
+        host_preset(&trk[2], 1, 4);
+        for (k = 0; k < NTRK; k++) {
+            trk[k].p[P_ITYPE] = (int16_t)(k == 1u ? 10 : 12 - k % 3u);
+            trk[k].p[P_IA] = (int16_t)(k == 1u ? 127 : 60), trk[k].p[P_IMIX] = 110;
+            trk[k].p[P_REV] = 80, trk[k].p[P_DLY] = 40;
+            if (k < NPART)
+                chords(&trk[k], k, 3, 48 + 5 * k);
+        }
+        song.g[G_RTYPE] = 2, song.g[G_GLUE] = 100, song.g[G_TEMPER] = 1, song.g[G_WIDTH] = -20, song.g[G_TXSRC] = 1;
+        song.g[G_HUMAN] = 60, song.g[G_LATE1] = 4, song.g[G_LATE2] = -3, fl_late[0] = 0x2E5, fl_sw = 0x1B;
         break;
     case 4:
         host_preset(&trk[0], 0, 4);                      /* ANALOG */
@@ -172,6 +207,38 @@ static void scene_block(uint32_t s, uint32_t b)          /* what the UI would do
             TDRUM->p[P_SLCR] = SL_STUT;
         if (b == 1000u)
             TDRUM->p[P_TFLT] = 40;
+    }
+    if (s == 5u) {
+        if (b % 250u == 100u)
+            song.sel = (uint8_t)((song.sel + 1u) % NTRK);   /* AIR: another track in front */
+        if (b % 400u == 50u)
+            thr_req = (uint8_t)(b / 400u % 4u);
+        if (b == 350u || b == 900u)
+            trk[2].p[P_MUTE] ^= 1, TDRUM->p[P_MUTE] ^= 1;   /* a DUB cut on both cores' units */
+        if (b == 700u)
+            trk[1].p[P_ITYPE] = 7, TDRUM->p[P_ITYPE] = 4;   /* SUB fades out into FLANG, FUZZ .. */
+        if (b == 1000u)
+            trk[1].p[P_ITYPE] = 9, TDRUM->p[P_ITYPE] = 9;   /* .. and back */
+        if (b == 1100u)
+            song.g[G_RTYPE] = 0, song.g[G_DTAPE] = 0;
+        if (b == 1250u)
+            song.solo = 2;
+    }
+    if (s == 6u) {
+        if (b == 200u || b == 900u) {                    /* as arranger_scene.c morph_to: 2 beats, then again */
+            static const uint8_t ID[8] = {P_LEVEL, P_PAN, P_DIST, P_REV, P_DLY, P_TFLT, P_IA, P_IMIX};
+            uint32_t i;
+            mo.left = mo.len = 2u * BEAT_U;
+            for (k = 0; k < NTRK; k++)
+                for (mo.n[k] = 0, i = 0; i < 8u; i++)
+                    mo.id[k][mo.n[k]] = ID[i], mo.from[k][mo.n[k]++] = (int8_t)(i == 1u || i == 5u ? -50 + 30 * (int)k : 20 + 30 * (int)k);
+        }
+        if (b % 300u == 150u)
+            thr_req = (uint8_t)(b / 300u % 4u);
+        if (b == 600u)
+            song.g[G_RTYPE] = 0;
+        if (b == 700u)
+            song.g[G_RTYPE] = 2, song.g[G_GLUE] = 40, song.g[G_TEMPER] = 2;
     }
     if (s == 4u) {
         if (b == 300u)

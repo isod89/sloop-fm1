@@ -7,7 +7,8 @@
  * timbre, as they were); SAMPLE starts a voice up to four periods later (at most 256 source samples).
  * For every preset of every engine, notes 36 and 60 (velocity 100, chorus, delay, reverb off): the rms over
  * 0.05 .. 0.55 s in UNISON (the preset's DETUNE) against POLY. Fails when a render is more than +8 dB over POLY or an
- * engine's mean over +5 dB. Exit status: failed checks. (The same file as Clipper's, which also plays UNI4.) */
+ * engine's mean over +5 dB. UNISON is struck four times and its power averaged: the phases are random, and one draw of
+ * FM PLUCK in 33 is over +8 dB by chance (its mean is +0.5; stacked voices are over it at every draw). Exit status: failed checks. (The same file as Clipper's, which also plays UNI4.) */
 #define main hostsim_main
 #include "hostsim.c"
 #undef main
@@ -72,7 +73,11 @@ static void engine(uint32_t e, int *fails)
             uint32_t note = k ? 60u : 36u;
             double r0 = play(e, p, V_POLY, note);
             for (m = 0; m < NM; m++) {
-                double d = 20 * log10((play(e, p, MODE[m], note) + 1) / (r0 + 1));
+                double d, s2 = 0;
+                uint32_t h;
+                for (h = 0; h < 4u; h++)
+                    d = play(e, p, MODE[m], note), s2 += d * d;
+                d = 20 * log10((sqrt(s2 / 4) + 1) / (r0 + 1));
                 if (d > 8.0) {
                     printf("unison: %-7s %-6s %-14s note %u: %+.1f dB over POLY  FAIL\n", en->name, MN[m],
                            en->presets[p].name, note, d);

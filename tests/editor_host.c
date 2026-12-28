@@ -59,9 +59,10 @@ static uint32_t scope_w;
 #include "../firmware/src/ui_menu.c"
 #include "../firmware/src/ui_input.c"
 /* ---- felucca.c's flash part, on the RAM image (as hal/fm1_flash.h: ranges, one page a program) */
+#include "../firmware/hal/fm1_flash_id.h"   /* FL_JEDEC_OK (2.8.5: project.c persist_boot asks it) */
 #define FL_DATA_LO 0x00097000u
 #define FL_DATA_HI 0x000E0000u
-#define FL_GLOB_LO 0x000FC000u
+#define FL_GLOB_LO 0x000FB000u
 #define FL_GLOB_HI 0x000FF000u
 #define FL_OTA_LO 0x000E0000u
 #define FL_OTA_HI 0x000E5000u
@@ -209,12 +210,14 @@ static void audio_blocks(uint32_t nb)
         }
     }
 }
+static void bounce_poll(void);
 static void ui_frame(void)
 {
     audio_blocks(22);
     ed_service();
     ui_input(); ui_leds(); ui_draw();
     autosave_tick();
+    bounce_poll();
     sections_flush();
     fm1_ms += 16;
 }

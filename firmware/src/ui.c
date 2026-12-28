@@ -3,7 +3,7 @@
 /* Felucca user interface. Four columns map to KNOB 1..4. Rendering is lazy:
  * every element remembers what it last drew and is redrawn only on change. */
 #ifndef FELUCCA_VERSION
-#define FELUCCA_VERSION "SLOOP 2.8.5"  /* the beat machine firmware for the FM-1 (based on Felucca) */
+#define FELUCCA_VERSION "SPOOL 1.0"    /* dub and drone on the FM-1: SLOOP 2.8.5 (itself based on Felucca) and more */
 #endif
 static void project_save(uint32_t slot);
 static void arrangement_save(void);
@@ -311,9 +311,24 @@ UI_SMALL static void cursor_fix(void)                           /* LEN got short
 static const uint8_t NV_ZOOM[4] = {8, 16, 32, 64};
 static const char *const FORCE_N[5] = {"GHOST", "SOFT", "NORM", "HARD", "ACC"};
 static const uint8_t F_LVL[4] = {LV_GHOST, LV_SOFT, LV_NORM, LV_HARD};
-static const char *const SHEET_N[6] = {"SLIDE", "NUDGE", "FILL", "MOVE", "COPY", "DELETE"};
-static const char *const FILL_N[3] = {"NORMAL", "FILL", "NO FILL"};
-static const char *const DSHEET_N[6] = {"RATCHET", "NUDGE", "FILL", "MOVE", "COPY", "DELETE"};
+enum { SH_FIRST, SH_NUDGE, SH_FILL, SH_CHANCE, SH_MOVE, SH_COPY, SH_DEL, SH_N };
+static const char *const SHEET_N[SH_N] = {"SLIDE", "NUDGE", "FILL", "CHANCE", "MOVE", "COPY", "DELETE"};
+static const char *const FILL_N[FC_N] = {"NORMAL", "FILL", "NO FILL", "2ND TIME"};
+static const char *const DSHEET_N[SH_N] = {"RATCHET", "NUDGE", "FILL", "CHANCE", "MOVE", "COPY", "DELETE"};
+/* (SPOOL) a step's CHANCE in the sheet: 0 .. 100 %, 5 % a detent */
+UI_SMALL static uint32_t chance_pct(const track_t *t, uint32_t idx) { return (step_chance(t, idx) * 20u + 63u) / 127u * 5u; }
+UI_SMALL static void chance_text(char *b, const track_t *t, uint32_t idx)
+{
+    fmt_int(b, (int32_t)chance_pct(t, idx));
+    str_cpy(b + str_len(b), "%", 2);
+}
+UI_SMALL static void chance_turn(track_t *t, uint32_t idx, int32_t s)
+{
+    int32_t p = clamp((int32_t)chance_pct(t, idx) / 5 + s, 0, 20);
+    step_chance_set(t, idx, p * 127 / 20);
+    if (p < 20 && step_chance(t, idx) == 127u)
+        ui_message("NO LOCK LEFT");
+}
 UI_SMALL static void note_walk(int32_t dir)
 {
     track_t *t = TSEL;
@@ -475,7 +490,7 @@ UI_SMALL static uint32_t octp_filter(uint32_t pressed, uint32_t *ev)
  * rows before and after it faint on each side, and six dots for the place in the list. OCT+ acts, OCT- closes. */
 UI_SMALL static void sheet_bar(int32_t y, const char *const *lab, const char *const *val, uint32_t sel, uint16_t acc)
 {
-    uint32_t prev = (sel + 5u) % 6u, next = (sel + 1u) % 6u, i;
+    uint32_t prev = (sel + SH_N - 1u) % SH_N, next = (sel + 1u) % SH_N, i;
     int32_t x = 6, lw = text_w(&FONT_S, lab[sel]);
     int32_t vw = val[sel] && val[sel][0] ? text_w(&FONT_S, val[sel]) + 6 : 0;
     cv_rect(0, y, 240, 16, C_BLACK);                   /* the strip */
@@ -488,8 +503,8 @@ UI_SMALL static void sheet_bar(int32_t y, const char *const *lab, const char *co
         cv_text(x + lw + 6, y + 2, &FONT_S, val[sel], C_WHITE);
     x += lw + vw + 10;
     cv_text(x, y + 2, &FONT_S, lab[next], C_DIM);      /* the row after (faint) */
-    for (i = 0; i < 6u; i++)                            /* the place in the six */
-        cv_rect(200 + (int32_t)i * 6, y + 6, 4, 4, i == sel ? acc : C_DIM);
+    for (i = 0; i < SH_N; i++)                          /* the place in the seven */
+        cv_rect(197 + (int32_t)i * 6, y + 6, 4, 4, i == sel ? acc : C_DIM);
 }
 
 UI_SMALL static void note_name(char *b, uint32_t n)
@@ -762,6 +777,9 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_FX, ENGI_SLICE, "BREAK 16"}, {BK_FX, ENGI_SLICE, "CHOP 8"}, {BK_FX, ENGI_SLICE, "REVERSE"},
     {BK_FX, ENGI_SLICE, "USR SLICE"},
 #endif
+    {BK_BASS, 0, "DUB BASS"}, {BK_KEYS, 1, "WORN EP"}, {BK_ORGAN, 7, "HARMONIUM"}, {BK_PAD, 0, "HURDYGURDY"},   /* SPOOL (at the end: a
+                                                         * favourite is its place in this list) */
+    {BK_PAD, 4, "TRON STR"}, {BK_LEAD, 0, "ONDES"}, {BK_LEAD, ENGI_PHYS, "FEEDBACK"},
 };
 #define NBANK (sizeof BANK / sizeof BANK[0])
 static uint8_t bank_pi[NBANK];                       /* the preset index of each entry in its engine */
