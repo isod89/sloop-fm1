@@ -16,7 +16,7 @@ UI_SMALL static void song_sane(void)                         /* a bad chain (bla
 }
 
 /* SONG: the chain of sections (A..D in the track colours), bars of each, where the song is */
-UI_SMALL static void song_screen_draw(void)
+UI_NOINLINE static void song_screen_draw(void)
 {
     song_sane();
     uint32_t i, start = song_cursor > 3u ? song_cursor - 3u : 0u;
@@ -36,10 +36,9 @@ UI_SMALL static void song_screen_draw(void)
     cv_text(4, 4, &FONT_L, "SONG", C_WHITE);
     cv_text(76, 20, &FONT_S, arrangement_enabled ? "song mode" : "loop mode", arrangement_enabled ? SC[3] : TE_G3);
     fmt_int(b, song.g[G_BPM]);
-    cv_text(236 - text_w(&FONT_S, b) - 28, 4, &FONT_S, b, C_WHITE);
-    cv_text(236 - 24, 4, &FONT_S, "bpm", TE_G3);
-    cv_text(236 - text_w(&FONT_S, song.playing ? "playing" : "stopped"), 20, &FONT_S,
-            song.playing ? "playing" : "stopped", song.playing ? SC[1] : TE_G3);
+    cv_text_r(208, 4, &FONT_S, b, C_WHITE);
+    cv_text(212, 4, &FONT_S, "bpm", TE_G3);
+    cv_text_r(236, 20, &FONT_S, song.playing ? "playing" : "stopped", song.playing ? SC[1] : TE_G3);
     cv_rect(0, 39, 240, 1, TE_G1);
     cv_blit(0, 0);
     for (i = 0; i < 5u; i++) {
@@ -58,7 +57,7 @@ UI_SMALL static void song_screen_draw(void)
             w = e->bars * 120 / 64 + 4;                 /* its length as a bar */
             cv_rect(60, 9, w, 8, used ? (selected ? sc : TE_G2) : TE_G1);
             fmt_int(b, e->bars);
-            str_cpy(b + str_len(b), e->bars == 1 ? " bar" : " bars", 8);
+            str_cat(b, e->bars == 1 ? " bar" : " bars", sizeof b);
             cv_text(60 + w + 6, 5, &FONT_S, used ? b : "empty", selected ? C_WHITE : TE_G3);
             if (arrangement_clock.running && arrangement_clock.index == pos) {
                 cv_rect(60, 19, (int32_t)(arrangement_clock.bar + 1u) * w / (e->bars ? e->bars : 1), 2, C_WHITE);
@@ -71,12 +70,12 @@ UI_SMALL static void song_screen_draw(void)
     cv_begin(240, 68, C_BLACK);
     if (ui.msg_t) {
         cv_rect(0, 4, 240, 30, C_WHITE);
-        cv_text((240 - text_w(&FONT_S, ui.msg)) / 2, 11, &FONT_S, ui.msg, C_BLACK);
+        te_text_c(120, 11, ui.msg, C_BLACK);
     } else {
         static const char *const L[4] = {"entry", "section", "bars", "length"};
         for (i = 0; i < 4u; i++) {
             cv_rect((int32_t)i * 60 + 4, 6, 52, 3, SC[i]);
-            cv_text((int32_t)i * 60 + 30 - text_w(&FONT_S, L[i]) / 2, 12, &FONT_S, L[i], TE_G3);
+            te_text_c((int32_t)i * 60 + 30, 12, L[i], TE_G3);
         }
     }
     cv_text(4, 34, &FONT_S, "rec: store   save: chain", TE_G4);

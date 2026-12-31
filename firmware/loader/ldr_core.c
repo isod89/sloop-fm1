@@ -97,8 +97,10 @@ static void ldr_records_drop(void)
         uint8_t r[80];
         if (ldr_fread(s - 0x100u, r, 80))
             break;
-        if (ota_rd16(r + 6) == 0x5441u && ota_rd16(r) && ota_rd16(r) == ota_crc16(r + 2, 78, 0))
+        if (ota_rd16(r + 6) == 0x5441u && ota_rd16(r) && ota_rd16(r) == ota_crc16(r + 2, 78, 0)) {
             ldr_erase(s - 0x1000u);
+            ota_idle();                             /* keep WDT fed and USB serviced between erases */
+        }
     }
 }
 
@@ -143,9 +145,16 @@ static int ldr_pass(void)
             for (tries = 0; tries < 2u; tries++) {
                 if (ldr_erase(s))
                     return -9;
-                for (k = 0; k < 0x1000u; k += 256u)
+                for (k = 0; k < 0x1000u; k += 256u) {
+                    uint32_t b;
+                    uint8_t acc = 0xFFu;
+                    for (b = 0; b < 256u; b++)
+                        acc &= sec[k + b];
+                    if (acc == 0xFFu)
+                        continue;                   /* erased NOR is already 0xFF: skip blank page */
                     if (ldr_prog(s + k, sec + k, 256))
                         return -10;
+                }
                 if (ldr_fread(s, cur, 0x1000u))
                     return -8;
                 if (ota_memeq(sec, cur, 0x1000u))

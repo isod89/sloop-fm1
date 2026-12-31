@@ -40,10 +40,13 @@ enum {
 typedef struct {
     const char *label;
     uint8_t fmt;
-    int16_t min, max, def;
+    int8_t min;
+    uint8_t max;
+    int8_t def;
     const char *const *names;   /* F_ENUM */
     const char *unit;           /* F_INT / F_ENUM optional unit */
 } param_desc_t;
+_Static_assert(sizeof(void *) != 4 || sizeof(param_desc_t) == 16, "param_desc_t is 16 B on 32-bit");
 
 enum {                          /* per-track parameters */
     P_LEVEL,
@@ -232,98 +235,102 @@ typedef struct {                 /* a lock: on step `step` the track's p[param] 
 enum { FC_NORM, FC_FILL, FC_NOFILL };     /* (3: as FC_NORM) */
 
 typedef struct track {
-    int16_t p[P_COUNT];
-    uint8_t engine, preset;      /* engine: what the audio ISR renders */
-    uint8_t eng_req;             /* engine the UI asked for (the ISR switches at a block start) */
-    uint8_t user;                /* user preset slot + 1 the sound came from (UI), 0 = none */
+    /* 4-byte aligned fields */
     voice_t v[NVOICE];
     /* LFO */
     uint32_t lfo_ph;
     int32_t lfo_val;             /* Q15 */
     int32_t lfo_fade;            /* Q15 ramp after note-on */
     uint32_t lfo_rnd;
-    /* keyboard / arp input: held notes in press order */
-    uint8_t held[16];
-    uint8_t nheld;
-    uint8_t arp_phys;            /* keys physically held for the arp */
-    uint8_t latched;             /* HOLD: keep notes after release */
     /* arp runtime (clock units: samples x BPM, fx.c BEAT_U) */
     uint32_t arp_pos;            /* stopped: units into the current arp step */
     uint32_t arp_abs;            /* playing: the arp step of the transport grid last played */
     uint32_t arp_idx;
-    uint8_t arp_note;            /* sounding arp note, 0 = none */
-    uint8_t arp_new;             /* a chord just started: its first note now */
-    uint8_t arp_ch[3];           /* (2.7) MODE CHORD: the other notes sounding with arp_note, 0 = none */
-    uint8_t arp_walk;            /* (2.7) MODE WALK: the place in the note list it stands on */
-    uint8_t arp_odd;             /* (2.7) stopped: the next arp step is an odd one (its SWG: late) */
     uint32_t arp_off;            /* units to its note-off */
+    uint32_t seq_abs;            /* the step of the transport grid last played (seq.c trk_grid), SEQ_NONE */
+    uint32_t seq_off;            /* units to the note-off of the step's notes */
+    uint32_t rat_lanes;          /* .. per lane (drums): 2 bits each */
+    uint32_t rskip_abs;          /* live recording put notes into the step about to play */
+    uint32_t rh_last_abs;        /* (its step of the transport grid) */
+    uint32_t pass;               /* loops played since PLAY (a recording pass: one undo) */
+    /* mix runtime */
+    int32_t lvl;                 /* the LEVEL gain (Q12) of the last block: a change glides (fx.c mix_glide) */
+    int32_t gpl, gpr;            /* (2.7) the PAN gains (Q12) of the last block: a change glides too */
+    int32_t peak;
+    int32_t dist_hp, dist_lp1, dist_lp2;   /* DIST insert state (fx.c) */
+    int32_t att;                 /* mute / solo fade: attenuation, Q15 (0 = heard; fx.c mix_part, drums_mix) */
+    /* 2-byte aligned fields */
+    int16_t p[P_COUNT];
+    plock_t lock[NLOCK];         /* parameter locks, unsorted (step LOCK_FREE = a free slot) */
+    int16_t lk_base[NLOCK];
+    int16_t lk_set[NLOCK];
+    int16_t bend, bend_s;        /* 2.6: MIDI pitch bend -8192..8191 (seq.c), and as it glides (voice.c, a block at a time) */
+    int16_t armp, aholdp;        /* P_AMODE / P_AHOLD as last seen by the ISR */
+    int16_t pe_old[8];           /* P_E0..P_E7 of the sounding engine: the fade renders with these */
+    uint16_t seq_idx;            /* its index in the pattern */
+    uint16_t rskip_lanes;        /* (the drum track: lanes) */
+    uint16_t ins_res;            /* 2.6: |the INSERT's last output| (fx.c: its tail runs until it is ~0) */
+    /* 1-byte aligned fields */
     /* sequencer: synth parts step[], the drum track dstep[] (16 lanes) */
     union {
         step_t step[NSTEP];
         dstep_t dstep[NSTEP];
     };
     int8_t micro[NSTEP];         /* each step's nudge, MICRO_MIN..MICRO_MAX (1/64 of a step; - early, + late) */
-    plock_t lock[NLOCK];         /* parameter locks, unsorted (step LOCK_FREE = a free slot) */
     uint8_t fill[NSTEP / 4];     /* each step's condition, 2 bits (seq.c step_fill): FC_* */
-    /* the locks in force (seq.c lock_step): the params overridden now, what they were, what the lock set */
-    uint8_t lk_n;
     uint8_t lk_param[NLOCK];
-    int16_t lk_base[NLOCK];
-    int16_t lk_set[NLOCK];
-    uint32_t seq_abs;            /* the step of the transport grid last played (seq.c trk_grid), SEQ_NONE */
-    int16_t bend, bend_s;        /* 2.6: MIDI pitch bend -8192..8191 (seq.c), and as it glides (voice.c, a block at a time) */
-    uint16_t seq_idx;            /* its index in the pattern */
+    step_t rh_bak;
+    step_t rh_put;               /* (2.8.3) what the hold wrote into rh_last (an early release puts rh_bak back only over it) */
+    uint8_t held[16];            /* keyboard / arp input: held notes in press order */
+    uint8_t mono_stack[8];
+    uint8_t seq_notes[4];        /* sounding seq notes */
+    uint8_t rat_done[4];         /* ratchet hits played in this step: per note (synth) */
+    uint8_t rskip[4];            /* do not trigger them again there (they sound already) */
+    uint8_t rh_note[4];          /* recorded notes still held, 0 = none */
+    uint8_t rh_off[4];           /* (2.7.1) the ones let go since the hold's last NOTE step (they end there) */
+    uint8_t xp_note[4], xp_vel[4];   /* note-ons during the fade, played on the new engine */
+    uint8_t arp_ch[3];           /* (2.7) MODE CHORD: the other notes sounding with arp_note, 0 = none */
+    uint8_t engine, preset;      /* engine: what the audio ISR renders */
+    uint8_t eng_req;             /* engine the UI asked for (the ISR switches at a block start) */
+    uint8_t user;                /* user preset slot + 1 the sound came from (UI), 0 = none */
+    uint8_t nheld;
+    uint8_t arp_phys;            /* keys physically held for the arp */
+    uint8_t latched;             /* HOLD: keep notes after release */
+    uint8_t arp_note;            /* sounding arp note, 0 = none */
+    uint8_t arp_new;             /* a chord just started: its first note now */
+    uint8_t arp_walk;            /* (2.7) MODE WALK: the place in the note list it stands on */
+    uint8_t arp_odd;             /* (2.7) stopped: the next arp step is an odd one (its SWG: late) */
+    uint8_t lk_n;
     uint8_t seq_den;             /* the DIV it was played on (a DIV change waits for the next step) */
     uint8_t arp_den;             /* the same for the arp's RATE */
-    uint8_t seq_notes[4];        /* sounding seq notes */
     uint8_t seq_n;
     uint8_t seq_hold;            /* last step slides: keep the notes until the next step */
     uint8_t seq_skip;            /* the step playing failed its fill condition: nothing of it sounds */
     uint8_t slide_glide;         /* next legato note glides (slide) */
-    uint32_t seq_off;            /* units to the note-off of the step's notes */
     uint8_t seq_active;          /* any step programmed */
-    uint8_t rat_done[4];         /* ratchet hits played in this step: per note (synth) */
-    uint32_t rat_lanes;          /* .. per lane (drums): 2 bits each */
-    uint32_t rskip_abs;          /* live recording put notes into the step about to play: */
-    uint8_t rskip_n, rskip[4];   /* do not trigger them again there (they sound already) */
-    uint16_t rskip_lanes;        /* (the drum track: lanes) */
-    /* live recording of held notes (seq.c rec_hold): the steps they are held into become TIEs */
-    uint8_t rh_n, rh_note[4];    /* recorded notes still held, 0 = none */
+    uint8_t rskip_n;
+    uint8_t rh_n;
     uint8_t rh_start;            /* the step they were recorded into */
     uint8_t rh_ties;             /* TIE steps written after it */
     uint8_t rh_last;             /* the last of them; rh_bak: what it held (an early release puts it back) */
-    uint32_t rh_last_abs;        /* (its step of the transport grid) */
-    step_t rh_bak;
-    step_t rh_put;               /* (2.8.3) what the hold wrote into rh_last (an early release puts rh_bak back only over it) */
     uint8_t rh_end;              /* (2.7.1) one of them let go, others still held: the next step, only those go on */
     uint8_t rh_rs;               /* (2.7.1) rh_start is such a step (rh_last, rh_last_abs: it) */
-    uint8_t rh_offn, rh_off[4];  /* (2.7.1) the ones let go since the hold's last NOTE step (they end there) */
-    uint32_t pass;               /* loops played since PLAY (a recording pass: one undo) */
-    /* mono */
-    uint8_t mono_stack[8];
+    uint8_t rh_offn;
     uint8_t nmono;
     uint8_t mono_note;           /* note the MONO / LEGATO / UNISON voice(s) play, 0 = none */
     uint8_t rr;                  /* POLY ROTATE: next voice to try */
-    /* mix runtime */
-    int32_t lvl;                 /* the LEVEL gain (Q12) of the last block: a change glides (fx.c mix_glide) */
-    int32_t gpl, gpr;            /* (2.7) the PAN gains (Q12) of the last block: a change glides too */
     uint8_t mix_on;              /* (2.7) lvl / gpl / gpr hold a block's values (0: the first block starts at its own) */
-    int32_t peak;
-    int32_t dist_hp, dist_lp1, dist_lp2;   /* DIST insert state (fx.c) */
-    int32_t att;                 /* mute / solo fade: attenuation, Q15 (0 = heard; fx.c mix_part, drums_mix) */
     uint8_t dist_on;             /* DIST was on in the last block (its states restart when it comes on) */
     uint8_t tail;                /* blocks to mix after the last voice (the DIST / INSERT tail) */
     uint8_t ins_run;             /* 2.6: the INSERT runs (or fades out) (fx.c track_insert) */
-    int16_t armp, aholdp;        /* P_AMODE / P_AHOLD as last seen by the ISR */
-    /* engine switch (voice.c engine_block): the old engine's voices fade out, then it switches */
     uint8_t xf_on, xf;           /* fading; blocks of the fade still to render */
-    int16_t pe_old[8];           /* P_E0..P_E7 of the sounding engine: the fade renders with these */
-    int16_t p_old[P_COUNT];      /* 2.6: the whole sound before a preset loaded (voice.c sound_change): the fade's */
-    uint8_t pold;                /* 1: a preset loaded, the sounding voices fade out with p_old first */
-    uint16_t ins_res;            /* 2.6: |the INSERT's last output| (fx.c: its tail runs until it is ~0) */
+    uint8_t pold;                /* 1: a preset loaded, the sounding voices fade out with trk_p_old first */
     uint8_t ins_xt;              /* 2.6: the blocks it ran past its tail for that (at most 255) */
-    uint8_t xp_n, xp_note[4], xp_vel[4];   /* note-ons during the fade, played on the new engine */
+    uint8_t xp_n;
+    uint8_t _pad[66];            /* power-of-2 stride (2048 B): (t - trk) -> >> 11, &trk[i] -> << 11 */
 } track_t;
+_Static_assert(sizeof(track_t) == 2048, "track_t is 2048 B (power-of-2 stride)");
+static int16_t trk_p_old[NPART][P_COUNT];   /* 2.6: preset-fade snapshot for synth parts (voice.c sound_change) */
 
 typedef struct {
     int16_t g[G_COUNT];
@@ -357,16 +364,23 @@ static const uint8_t DIV_DEN[6] = {1, 2, 4, 8, 3, 6};    /* N_DIV 0..5: beats = 
 #define NDIV_STEP 9u             /* N_SDIV: + 1/2 note, a bar, two bars (whole beats: DIV_BEATS) */
 #define NDIV_DLY 8u              /* N_DLY: + 1/8 and 1/16 dotted */
 static const uint8_t DIV_BEATS[3] = {2, 4, 8};
+static const uint32_t DIV_U[9] = {
+    BEAT_U, BEAT_U / 2u, BEAT_U / 4u, BEAT_U / 8u, BEAT_U / 3u, BEAT_U / 6u,
+    BEAT_U * 2u, BEAT_U * 4u, BEAT_U * 8u
+};
+static const uint32_t DLY_U[9] = {
+    BEAT_U, BEAT_U / 2u, BEAT_U / 4u, BEAT_U / 8u, BEAT_U / 3u, BEAT_U / 6u,
+    BEAT_U * 3u / 4u, BEAT_U * 3u / 8u, BEAT_U * 3u / 2u
+};
 /* a step's length in clock units (N_SDIV order; the arp's RATE uses 0..5) */
 static uint32_t div_units(uint32_t div)
 {
-    return div < NDIV_SHORT ? BEAT_U / DIV_DEN[div] : BEAT_U * DIV_BEATS[(div - NDIV_SHORT) % 3u];
+    return div < NDIV_STEP ? DIV_U[div] : BEAT_U * DIV_BEATS[(div - NDIV_SHORT) % 3u];
 }
 /* the delay's TIME in clock units (N_DLY order) */
 static uint32_t dly_units(uint32_t d)
 {
-    return d < NDIV_SHORT ? BEAT_U / DIV_DEN[d] : d == NDIV_SHORT ? BEAT_U * 3u / 4u : d == NDIV_SHORT + 1u ? BEAT_U * 3u / 8u
-                                                                                         : BEAT_U * 3u / 2u;   /* 1/4D (2.6) */
+    return DLY_U[d < 9u ? d : 8u];
 }
 /* length of one step (N_SDIV order) in samples at the song tempo (rounded down) */
 static uint32_t div_samples(uint32_t div) { return div_units(div) / (uint32_t)song.g[G_BPM]; }

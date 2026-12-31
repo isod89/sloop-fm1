@@ -9,6 +9,9 @@
  * carries it (object 8). An empty slot, or a bank of another layout, plays the init voice. A write stages
  * the bank in proj_tmp (the project load buffer: main loop, as a project load) and goes through st_save; the
  * payload ends 3472 + 256 bytes into its sector, the tail stays erased. Included by project.c (proj_tmp). */
+#ifndef UI_SMALL
+#define UI_SMALL
+#endif
 #define FM6_BANK_MAGIC 0x42364D46u               /* "FM6B" */
 typedef struct {
     uint32_t magic;
@@ -24,50 +27,63 @@ static uint32_t fm6_bank_used;                   /* its used bits */
 #ifndef FM6_BANK_XIP                             /* host tests: the simulated NOR */
 #define FM6_BANK_XIP(copy) fm1_xip_ptr(st_sector(OBJ_FM6BANK, copy) + ST_PAYLOAD_OFF)
 #endif
-static const fm6_bank_t *fm6_bank_flash(uint32_t copy) { return (const fm6_bank_t *)FM6_BANK_XIP(copy & 1u); }
+UI_SMALL static const fm6_bank_t *fm6_bank_flash(uint32_t copy) { return (const fm6_bank_t *)FM6_BANK_XIP(copy & 1u); }
 
-static int fm6_bank_valid(const fm6_bank_t *b)
+UI_SMALL static int fm6_bank_valid(const fm6_bank_t *b)
 {
-    uint32_t k, i;
+    const uint8_t *p = &b->v[0][0];
+    uint32_t i;
     if (b->magic != FM6_BANK_MAGIC || b->ver != 1u || b->nslot != FM6_BANK_N || (b->used >> FM6_BANK_N))
         return 0;
-    for (k = 0; k < FM6_BANK_N; k++)
-        for (i = 0; i < FM6_PACKED; i++)
-            if (b->v[k][i] > 127u)
-                return 0;
+    for (i = 0; i < FM6_BANK_N * FM6_PACKED; i++)
+        if (p[i] > 127u)
+            return 0;
     return 1;
 }
 
+UI_SMALL static int fm6_bank_has(uint32_t k) { return k < FM6_BANK_N && fm6_bank_cur >= 0 && ((fm6_bank_used >> k) & 1u); }
+
 /* eng_fm6.c fm6_bank_read: slot k's record, 0 = there is one */
-static int fm6_bank_get(uint32_t k, uint8_t *pk)
+UI_SMALL static int fm6_bank_get(uint32_t k, uint8_t *pk)
 {
-    if (k >= FM6_BANK_N || fm6_bank_cur < 0 || !((fm6_bank_used >> k) & 1u))
+    if (!fm6_bank_has(k))
         return 1;
     memcpy(pk, fm6_bank_flash((uint32_t)fm6_bank_cur)->v[k], FM6_PACKED);
     return 0;
 }
 
-static int fm6_bank_has(uint32_t k) { return k < FM6_BANK_N && fm6_bank_cur >= 0 && ((fm6_bank_used >> k) & 1u); }
-
-/* which copy holds a valid bank (the payload st_current leaves in st_buf is the one checked) */
-static void fm6_bank_scan(void)
+/* which copy holds a valid bank (XIP on firmware, st_buf on host tests) */
+UI_SMALL static void fm6_bank_scan(void)
 {
-    st_hdr_t h;
-    int c = flash_ok ? st_current(OBJ_FM6BANK, &h) : -1;
     fm6_bank_cur = -1;
     fm6_bank_used = 0;
-    if (c >= 0 && h.len == sizeof(fm6_bank_t) && fm6_bank_valid((const fm6_bank_t *)st_buf)) {
-        fm6_bank_cur = (int8_t)c;
-        fm6_bank_used = ((const fm6_bank_t *)st_buf)->used;
+#ifdef ST_XIP_PTR
+    if (flash_ok) {
+        uint32_t len = 0;
+        const fm6_bank_t *b = (const fm6_bank_t *)st_xip(OBJ_FM6BANK, &len);
+        if (b && len == sizeof(fm6_bank_t) && fm6_bank_valid(b)) {
+            fm6_bank_cur = (int8_t)(b == fm6_bank_flash(1) ? 1 : 0);
+            fm6_bank_used = b->used;
+        }
     }
+#else
+    {
+        st_hdr_t h;
+        int c = flash_ok ? st_current(OBJ_FM6BANK, &h) : -1;
+        if (c >= 0 && h.len == sizeof(fm6_bank_t) && fm6_bank_valid((const fm6_bank_t *)st_buf)) {
+            fm6_bank_cur = (int8_t)c;
+            fm6_bank_used = ((const fm6_bank_t *)st_buf)->used;
+        }
+    }
+#endif
     fm6_bank_read = fm6_bank_get;
 }
 
-static void fm6_bank_boot(void) { fm6_bank_scan(); }   /* persist_boot */
+UI_SMALL static void fm6_bank_boot(void) { fm6_bank_scan(); }   /* persist_boot */
 
 /* the parts on a bank slot hear the bank as it is now (fm6_poll reloads them); a factory patch, or the
  * track's own, stays */
-static void fm6_bank_changed(void)
+UI_SMALL static void fm6_bank_changed(void)
 {
     uint32_t t;
     for (t = 0; t < NPART; t++)
@@ -78,7 +94,7 @@ static void fm6_bank_changed(void)
 /* slot k = the packed record pk (0: erase), then the bank to flash: 0 ok, 1 bad slot, 2 flash error (the
  * bank is as it was). The record is stored through unpack / pack: every value in range. Main loop, the song
  * stopped (the caller checks: a sector erase silences the audio) */
-static int fm6_bank_put(uint32_t k, const uint8_t *pk)
+UI_SMALL static int fm6_bank_put(uint32_t k, const uint8_t *pk)
 {
     fm6_bank_t *b = (fm6_bank_t *)&proj_tmp;
     uint8_t v[FP_SIZE + 1u];

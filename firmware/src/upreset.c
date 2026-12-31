@@ -43,18 +43,17 @@ static up_bank_t up_bank[UP_SLOTS / UP_PER_BANK];
 UI_SMALL static up_rec_t *up_rec(uint32_t k) { return &up_bank[k / UP_PER_BANK].r[k % UP_PER_BANK]; }
 #else
 static const up_bank_t *up_bank_xip[UP_SLOTS / UP_PER_BANK];   /* each bank's current copy in the window, 0 = none */
-static const up_rec_t up_rec_none;                              /* an empty slot (up_valid says no) */
 UI_SMALL static const up_rec_t *up_rec(uint32_t k)
 {
     const up_bank_t *bk = up_bank_xip[(k / UP_PER_BANK) % NELEM(up_bank_xip)];
-    return bk ? &bk->r[k % UP_PER_BANK] : &up_rec_none;
+    return bk ? &bk->r[k % UP_PER_BANK] : 0;
 }
 static void *up_stage(void);                                    /* project.c: the project buffer (main loop) */
 #endif
 
 UI_SMALL static int up_valid(const up_rec_t *r)
 {
-    return r->used == UP_USED && r->ver == UP_VER && r->engine < NENGINES && r->np >= 8u && r->np <= UP_PMAX &&
+    return r && r->used == UP_USED && r->ver == UP_VER && r->engine < NENGINES && r->np >= 8u && r->np <= UP_PMAX &&
            r->name[0];
 }
 
@@ -84,6 +83,7 @@ UI_SMALL static void up_bank_find(uint32_t b)            /* bank b's current cop
 }
 #endif
 
+#ifdef UP_HOST
 /* the record's values in today's P_* order (mapped by count, see above); def = the defaults */
 UI_SMALL static void up_params(const up_rec_t *r, int16_t *out, const int16_t *def)
 {
@@ -93,6 +93,7 @@ UI_SMALL static void up_params(const up_rec_t *r, int16_t *out, const int16_t *d
     for (i = 0; i < 8u; i++)
         out[P_E0 + i] = r->p[nc + i];
 }
+#endif
 
 UI_SMALL static int up_name_ok(const uint8_t *s, uint32_t n)   /* 1..12 printable ASCII */
 {
@@ -109,6 +110,10 @@ UI_SMALL static void up_name(uint32_t k, char *b)       /* upper case, 0-termina
 {
     const up_rec_t *r = up_rec(k);
     uint32_t i;
+    if (!r) {
+        b[0] = 0;
+        return;
+    }
     for (i = 0; i < 12u && r->name[i]; i++)
         b[i] = r->name[i] >= 'a' && r->name[i] <= 'z' ? (char)(r->name[i] - 32) : r->name[i];
     b[i] = 0;
@@ -199,13 +204,12 @@ UI_SMALL static int up_arp_of(uint32_t k, int16_t *a)   /* (2.7.1) its arp, MODE
 
 UI_SMALL static void up_values(const up_rec_t *r, int16_t *v)   /* mapped and clamped for its engine */
 {
-    int16_t def[P_COUNT];
-    uint32_t i;
-    for (i = 0; i < P_COUNT; i++)
-        def[i] = up_desc(r->engine, i)->def;
-    up_params(r, v, def);
-    for (i = 0; i < P_COUNT; i++)
-        v[i] = (int16_t)clamp(v[i], up_desc(r->engine, i)->min, up_desc(r->engine, i)->max);
+    uint32_t i, nc = r->np - 8u;
+    for (i = 0; i < P_COUNT; i++) {
+        const param_desc_t *d = up_desc(r->engine, i);
+        int32_t raw = i >= P_E0 ? r->p[nc + (i - P_E0)] : i < nc ? r->p[i] : d->def;
+        v[i] = (int16_t)clamp(raw, d->min, d->max);
+    }
 }
 
 UI_SMALL static void up_boot(void)                      /* persist_boot: the banks, where they are in the flash */
@@ -271,13 +275,12 @@ UI_SMALL static int up_store(uint32_t k, const char *name)
         for (i = 0; i < 12u && name[i]; i++)
             r.name[i] = name[i];
     } else {
-        char b[16], l[4];
-        str_cpy(b, ENGINES[TSEL->eng_req]->name, 9);
-        up_slot_label(l, k);
-        str_cpy(b + str_len(b), " ", 2);
-        str_cpy(b + str_len(b), l + 1, 3);
-        for (i = 0; i < 12u && b[i]; i++)
-            r.name[i] = b[i];
+        const char *en = ENGINES[TSEL->eng_req]->name;
+        for (i = 0; i < 8u && en[i]; i++)
+            r.name[i] = en[i];
+        r.name[i++] = ' ';
+        r.name[i++] = (char)('0' + (k + 1u) / 10u);
+        r.name[i] = (char)('0' + (k + 1u) % 10u);
     }
     for (i = 0; i < P_COUNT; i++)
         r.p[i] = TSEL->p[i];

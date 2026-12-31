@@ -72,13 +72,10 @@ static inline void trio_blep(int32_t j, int32_t x, int32_t g, int32_t *cr)
     cr[1] -= (h * ((y * y) >> 15)) >> 15;
 }
 
-/* how far (Q15 of one sample) a phase is past a step it crossed: past / inc */
-static inline int32_t trio_frac(uint32_t past, uint32_t inc)
+/* how far (Q15 of one sample) a phase is past a step it crossed: past / (inc >> 15) via udiv31 */
+static inline int32_t trio_frac(uint32_t past, udiv31_t di)
 {
-    uint32_t d = inc >> 15, x;
-    if (!d)
-        return 0;
-    x = past / d;
+    uint32_t x = udiv31(past, di);
     return x > 32767u ? 32767 : (int32_t)x;
 }
 
@@ -92,29 +89,6 @@ static inline int32_t trio_tri16(uint32_t ph)          /* the 16-bit triangle of
     return (int32_t)(((ph & 0x80000000u) ? ~ph : ph) >> 15) & 0xFFFF;
 }
 static inline int32_t trio_st(uint32_t ph) { return ((int32_t)(ph >> 16) & trio_tri16(ph)) - 16384; }
-static inline int32_t trio_ps(uint32_t ph, const trio_pw_t *q)
-{
-    return (ph >= q->pw ? (int32_t)(ph >> 16) : 0) - q->psm;
-}
-
-/* naive value of a wave at phase ph (the step of a sync restart) */
-static int32_t trio_naive(uint32_t w, uint32_t ph, const trio_pw_t *q)
-{
-    switch (w) {
-    case TW_TRI:
-        return osc_tri(ph);
-    case TW_SAW:
-        return (int32_t)(ph >> 16) - 32768;
-    case TW_PLS:
-        return (ph < q->pw ? 32767 : -32768) - q->pdc;
-    case TW_ST:
-        return trio_st(ph);
-    case TW_PS:
-        return trio_ps(ph, q);
-    default:
-        return 0;
-    }
-}
 
 /* one oscillator over the block: mix[i] += its sample at level g, its steps into cr; one loop per
  * wave, so the wave is not looked at per sample. wx (osc 1 of a SYNC set: saw or pulse): where it
@@ -131,12 +105,13 @@ static void trio_pass(uint32_t w, uint32_t *php, uint32_t inc, int32_t g, const 
             mix[i] += (osc_tri(ph) * g) >> 15;
         }
         break;
-    case TW_SAW:
+    case TW_SAW: {
+        udiv31_t di = udiv31_prep(inc >> 15);
         for (i = 0; i < n; i++) {
             o = ph;
             ph += inc;
             if (ph < o) {
-                int32_t x = trio_frac(ph, inc);
+                int32_t x = trio_frac(ph, di);
                 trio_blep(-65536, x, g, cr + i);
                 if (wx)
                     wx[i] = (int16_t)x;
@@ -144,42 +119,50 @@ static void trio_pass(uint32_t w, uint32_t *php, uint32_t inc, int32_t g, const 
             mix[i] += (((int32_t)(ph >> 16) - 32768) * g) >> 15;
         }
         break;
-    case TW_PLS:
+    }
+    case TW_PLS: {
+        udiv31_t di = udiv31_prep(inc >> 15);
         for (i = 0; i < n; i++) {
             o = ph;
             ph += inc;
             if (ph < o) {
-                int32_t x = trio_frac(ph, inc);
+                int32_t x = trio_frac(ph, di);
                 trio_blep(65535, x, g, cr + i);
                 if (wx)
                     wx[i] = (int16_t)x;
             }
             if (ph - pw < o - pw)                       /* crossed pw */
-                trio_blep(-65535, trio_frac(ph - pw, inc), g, cr + i);
+                trio_blep(-65535, trio_frac(ph - pw, di), g, cr + i);
             mix[i] += (((ph < pw ? 32767 : -32768) - pdc) * g) >> 15;
         }
         break;
-    case TW_NOI:
+    }
+    case TW_NOI: {
+        int32_t st = *nst;
         for (i = 0; i < n; i++) {
             o = ph;
             ph += inc;
             if ((o ^ ph) & 0x08000000u)
-                z = (int32_t)(noise32(nst) >> 16) - 32768;
+                z = (int32_t)(noise32(&st) >> 16) - 32768;
             mix[i] += (z * g) >> 15;
         }
+        *nst = st;
         break;
+    }
     case TW_ST:
         for (i = 0; i < n; i++) {
             ph += inc;
             mix[i] += (trio_st(ph) * g) >> 15;
         }
         break;
-    case TW_PS:
+    case TW_PS: {
+        int32_t psm = q->psm;
         for (i = 0; i < n; i++) {
             ph += inc;
-            mix[i] += (trio_ps(ph, q) * g) >> 15;
+            mix[i] += (((ph >= pw ? (int32_t)(ph >> 16) : 0) - psm) * g) >> 15;
         }
         break;
+    }
     default:                                            /* silent: the phase still runs (RING) */
         ph += inc * n;
         break;
@@ -194,6 +177,8 @@ static void trio_ring(uint32_t *php, uint32_t inc, int32_t g, uint32_t p3, uint3
                       int16_t *wx, uint32_t n)
 {
     uint32_t ph = *php, o, o3, i;
+    udiv31_t di = wx ? udiv31_prep(inc >> 15) : (udiv31_t){0u, 32u};
+    udiv31_t di3 = udiv31_prep(inc3 >> 15);
     for (i = 0; i < n; i++) {
         int32_t s, sg;
         o = ph;
@@ -201,11 +186,11 @@ static void trio_ring(uint32_t *php, uint32_t inc, int32_t g, uint32_t p3, uint3
         o3 = p3;
         p3 += inc3;
         if (wx && ph < o)
-            wx[i] = (int16_t)trio_frac(ph, inc);
+            wx[i] = (int16_t)trio_frac(ph, di);
         s = osc_tri(ph);
         sg = (p3 & 0x80000000u) ? -g : g;
         if ((o3 ^ p3) & 0x80000000u)                    /* flipped: a step of 2 s */
-            trio_blep(2 * s, trio_frac(p3 & 0x7FFFFFFFu, inc3), sg, cr + i);
+            trio_blep(2 * s, trio_frac(p3 & 0x7FFFFFFFu, di3), sg, cr + i);
         mix[i] += (s * sg) >> 15;
     }
     *php = ph;
@@ -219,36 +204,37 @@ static void trio_sync(uint32_t w, uint32_t *php, uint32_t inc, int32_t g, const 
 {
     uint32_t ph = *php, o, i, pw = q->pw;
     int32_t pdc = q->pdc, pls = w == TW_PLS;
+    udiv31_t di = udiv31_prep(inc >> 15);
     for (i = 0; i < n; i++) {
         o = ph;
         ph += inc;
         if (wx[i] >= 0) {
-            uint32_t back = (uint32_t)wx[i] * (inc >> 15);
-            trio_blep(trio_naive(w, 0, q) - trio_naive(w, ph - back, q), wx[i], g, cr + i);
+            uint32_t back = (uint32_t)wx[i] * (inc >> 15), p0 = ph - back;
+            int32_t jump = pls ? (p0 < pw ? 0 : 65535) : -(int32_t)(p0 >> 16);
+            if (jump)
+                trio_blep(jump, wx[i], g, cr + i);
             ph = o = back;                              /* no step of its own in this sample */
         }
         if (pls) {
             if (ph < o)
-                trio_blep(65535, trio_frac(ph, inc), g, cr + i);
+                trio_blep(65535, trio_frac(ph, di), g, cr + i);
             if (ph - pw < o - pw)
-                trio_blep(-65535, trio_frac(ph - pw, inc), g, cr + i);
+                trio_blep(-65535, trio_frac(ph - pw, di), g, cr + i);
             mix[i] += (((ph < pw ? 32767 : -32768) - pdc) * g) >> 15;
         } else {
             if (ph < o)
-                trio_blep(-65536, trio_frac(ph, inc), g, cr + i);
+                trio_blep(-65536, trio_frac(ph, di), g, cr + i);
             mix[i] += (((int32_t)(ph >> 16) - 32768) * g) >> 15;
         }
     }
     *php = ph;
 }
 
-/* osc 2 / 3 increment: the base pitch + semitones + cents, with the voice's fine factor (unison,
- * TUNE) that m->inc carries */
-static uint32_t trio_inc(int32_t pitch16, int32_t semi, int32_t ct, int32_t fine)
+/* osc 2 / 3 increment from pitch (1/16 semitone) and combined fine factor */
+static inline uint32_t trio_inc_at(int32_t p16, int32_t fine)
 {
-    int32_t d16 = ct * 16 / 100, rem = ct * 16 - d16 * 100;      /* rem: 1/1600 semitone */
-    uint32_t inc = pitch_inc(clamp(pitch16 + semi * 16 + d16, 0, 2047));
-    return inc + (uint32_t)((int32_t)(inc >> 12) * (rem * 2367 / 16000 + fine));
+    uint32_t inc = pitch_inc((uint32_t)clamp(p16, 0, 2047));
+    return inc + (uint32_t)((int32_t)(inc >> 12) * fine);
 }
 
 static void trio_note_on(track_t *t, voice_t *v)
@@ -273,15 +259,15 @@ static void trio_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     uint32_t w1 = ws->w[0], w2 = ws->w[1], w3 = ws->w[2], i;
     uint32_t ring = ws->flags & TRIO_RING, sync = ws->flags & TRIO_SYNC;
     int32_t g1 = ws->g[0], g2 = ws->g[1], g3 = ws->g[2];
-    uint32_t base = pitch_inc(m->pitch16);
-    int32_t fine = (base >> 12) ? (int32_t)(m->inc - base) / (int32_t)(base >> 12) : 0;
+    int32_t fine = m->fine, ct = p[P_E3];
+    int32_t d16 = (ct * 41) >> 8, rf = ((ct * 16 - d16 * 100) * 38781) >> 18;
     uint32_t inc1 = m->inc;
-    uint32_t inc2 = trio_inc(m->pitch16, p[P_E1], p[P_E3], fine);
-    uint32_t inc3 = trio_inc(m->pitch16, p[P_E2], -p[P_E3], fine);
+    uint32_t inc2 = trio_inc_at(m->pitch16 + p[P_E1] * 16 + d16, fine + rf);
+    uint32_t inc3 = trio_inc_at(m->pitch16 + p[P_E2] * 16 - d16, fine - rf);
     int32_t duty = clamp((p[P_E7] << 8) + m->shape - (64 << 8), 768, 32000);   /* Q15 */
     trio_pw_t q;
     uint32_t mode = (uint32_t)p[P_E4] & 3u;
-    int32_t reso = p[P_E6], k = 8192 - reso * 7168 / 127; /* damping 2.0 .. 0.25 (Q12): no self-oscillation */
+    int32_t reso = p[P_E6], k = 8192 - ((reso * 924729) >> 14); /* damping 2.0 .. 0.25 (Q12): no self-oscillation */
     int32_t ma = TRIO_MIX[mode][0], mb = TRIO_MIX[mode][1], mc = TRIO_MIX[mode][2];
     int32_t a1, a2, a3, g, cut, cur;
     int32_t mix[CTL], cr[CTL + 1];                      /* blocks are CTL long (dsp.c amp_at) */
@@ -304,11 +290,12 @@ static void trio_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     a1 = (int32_t)((4096u << 13) / (uint32_t)(4096 + ((g * (g + k)) >> 12)));
     a2 = (a1 * g) >> 12;
     a3 = (a2 * g) >> 12;
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < n; i++)
         mix[i] = cr[i] = 0;
-        wx[i] = -1;
-    }
     cr[n] = 0;
+    if (sync)
+        for (i = 0; i < n; i++)
+            wx[i] = -1;
     trio_pass(w3, &ph2, inc3, g3, &q, &nz, &nst, mix, cr, 0, n);   /* first: RING reads its start phase */
     if (ring)
         trio_ring(&ph0, inc1, g1, ph3s, inc3, mix, cr, sync ? wx : 0, n);
@@ -318,33 +305,26 @@ static void trio_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
         trio_sync(w2, &ph1, inc2, g2, &q, wx, mix, cr, n);
     else
         trio_pass(w2, &ph1, inc2, g2, &q, &nz, &nst, mix, cr, 0, n);
-    cur = prev;
-    for (i = 0; i < n; i++) {
-        int32_t x = cur + cr[i], y, v1, v2, v3, a;     /* one sample late: its corrections are complete */
-        cur = mix[i];
-        a = x < 0 ? -x : x;                             /* the input saturates above 16000 (soft knee) */
-        if (a > 16000) {
-            a = 16000 + (softclip((a - 16000) * 2) >> 1);
-            x = x < 0 ? -a : a;
+    {
+        const int32_t *mp = mix, *cp = cr;
+        amp_ramp_t amp = amp_init(m);
+        cur = prev;
+        for (i = 0; i < n; i++) {
+            int32_t x = soft_knee(cur + *cp++, 16000) >> 1, y, v1, v2, v3, a;   /* one sample late: corrections complete */
+            cur = *mp++;
+            /* SVF (dsp.c tsvf_lp, with the band-pass out); the band-pass state is compressed */
+            v3 = x - ic2;
+            v1 = (a1 * ic1 + a2 * v3) >> 13;
+            v2 = ic2 + ((a2 * ic1 + a3 * v3) >> 13);
+            ic1 = 2 * v1 - ic1;
+            ic2 = clamp(2 * v2 - ic2, -150000, 150000);
+            a = clamp(ic1, -49152, 49152);              /* beyond +-49152 a quarter of the excess */
+            ic1 = a + ((ic1 - a) >> 2);
+            y = soft_knee((x * ma + v1 * mb + v2 * mc) >> 10, 16000);
+            *out++ += mulq15(mulq15(y << 1, amp_step(&amp)), VOICE_FS) << 1;
         }
-        x >>= 1;
-        /* SVF (dsp.c tsvf_lp, with the band-pass out); the band-pass state is compressed */
-        v3 = x - ic2;
-        v1 = (a1 * ic1 + a2 * v3) >> 13;
-        v2 = ic2 + ((a2 * ic1 + a3 * v3) >> 13);
-        ic1 = 2 * v1 - ic1;
-        ic2 = clamp(2 * v2 - ic2, -150000, 150000);
-        a = clamp(ic1, -49152, 49152);                  /* beyond +-49152 a quarter of the excess */
-        ic1 = a + ((ic1 - a) >> 2);
-        y = (x * ma + v1 * mb + v2 * mc) >> 10;
-        a = y < 0 ? -y : y;                             /* linear up to half scale, then a soft knee */
-        if (a > 16000) {
-            a = 16000 + (softclip((a - 16000) * 2) >> 1);
-            y = y < 0 ? -a : a;
-        }
-        out[i] += mulq15(mulq15(y << 1, amp_at(m, i)), VOICE_FS) << 1;
+        prev = cur + *cp;
     }
-    prev = cur + cr[n];
     v->ph[0] = ph0;
     v->ph[1] = ph1;
     v->ph[2] = ph2;

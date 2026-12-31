@@ -45,11 +45,21 @@ enum {
 };
 
 /* ---------------------------------------------------------------- math --- */
-/* 2^(x / 2^24), Q24 (msfa Exp2::lookup): the Q30 mantissa from FM6_EXP2, shifted by the integer part */
-static inline uint32_t fm6_mant(int32_t x)
+/* 2^(x / 2^24), Q24 (msfa Exp2::lookup): the Q30 mantissa from the split FM6_EXP2 tables, shifted by the integer part */
+static inline uint32_t fm6_exp2_at(uint32_t k)
 {
-    uint32_t f = (uint32_t)x & 0xFFFFFFu, k = f >> 14, a = FM6_EXP2[k];
-    return (1u << 30) + a + (uint32_t)(((uint64_t)(FM6_EXP2[k + 1u] - a) * (f & 0x3FFFu)) >> 14);
+    uint32_t h, l, v;
+    if (k >= 1024u)
+        return 1u << 30;
+    h = FM6_EXP2_HI[k >> 5];
+    l = FM6_EXP2_LO[k & 31u];
+    v = (uint32_t)((((uint64_t)h << 7) + ((uint64_t)l << 2) + (((uint64_t)h * l) >> 30) + 184u) >> 9);
+    return v + ((FM6_EXP2_C[k >> 3] >> (k & 7u)) & 1u);
+}
+static __attribute__((noinline)) uint32_t fm6_mant(int32_t x)
+{
+    uint32_t f = (uint32_t)x & 0xFFFFFFu, k = f >> 14, a = fm6_exp2_at(k);
+    return (1u << 30) + a + (uint32_t)(((uint64_t)(fm6_exp2_at(k + 1u) - a) * (f & 0x3FFFu)) >> 14);
 }
 static inline int32_t fm6_exp2(int32_t x)
 {
@@ -66,6 +76,9 @@ static inline int32_t fm6_freq(int32_t x)
         return 0;
     return (int32_t)(q >> (21 - (i > 21 ? 21 : i)));
 }
+/* exact x % 100 for uint8_t x (0..255): ((x * 41) >> 12) == x / 100 */
+static inline uint32_t fm6_mod100(uint8_t x) { return x - (((uint32_t)x * 41u) >> 12) * 100u; }
+
 /* sine of a Q24 phase (one cycle = 2^24), Q15, linear between SINE's 1024 points (its 1025th = the 1st) */
 static inline int32_t fm6_sin(int32_t ph)
 {
@@ -187,14 +200,14 @@ static void fm6_penv_advance(fm6_penv_t *e, const uint8_t *p, uint32_t ix)
 {
     e->ix = (uint8_t)ix;
     if (ix < 4u) {
-        e->target = FM6_PENV_TAB[p[FP_PL1 + ix] % 100u] * (1 << 19);
+        e->target = FM6_PENV_TAB[fm6_mod100(p[FP_PL1 + ix])] * (1 << 19);
         e->rising = e->target > e->level;
-        e->inc = FM6_PENV_RATE[p[FP_PR1 + ix] % 100u] * FM6_PENV_UNIT;
+        e->inc = FM6_PENV_RATE[fm6_mod100(p[FP_PR1 + ix])] * FM6_PENV_UNIT;
     }
 }
 static void fm6_penv_init(fm6_penv_t *e, const uint8_t *p)
 {
-    e->level = FM6_PENV_TAB[p[FP_PL1 + 3] % 100u] * (1 << 19);
+    e->level = FM6_PENV_TAB[fm6_mod100(p[FP_PL1 + 3])] * (1 << 19);
     e->down = 1;
     fm6_penv_advance(e, p, 0);
 }
@@ -233,8 +246,8 @@ typedef struct {
 
 static void fm6_lfo_reset(fm6_lfo_t *l, const uint8_t *p)   /* the patch's LFO (msfa Lfo::reset); phase kept */
 {
-    int32_t a = 99 - (p[FP_LFD] % 100u);
-    l->delta = FM6_LFO_DELTA[p[FP_LFS] % 100u];
+    int32_t a = 99 - (int32_t)fm6_mod100(p[FP_LFD]);
+    l->delta = FM6_LFO_DELTA[fm6_mod100(p[FP_LFS])];
     if (a == 99) {
         l->dinc = l->dinc2 = ~0u;
     } else {
@@ -306,19 +319,14 @@ static const uint8_t FM6_ALG[32][6] = {      /* per operator (the sixth first): 
 
 /* bit k: operator k (the sixth first) is a carrier of algorithm a (0..31): it writes the output bus (msfa's
  * isCarrier also counts the modulators that add into bus 1 or 2) */
-static uint32_t fm6_carriers(uint32_t a)
-{
-    uint32_t k, c = 0;
-    for (k = 0; k < 6u; k++)
-        c |= ((FM6_ALG[a & 31u][k] & 3u) ? 0u : 1u) << k;
-    return c;
-}
+static const uint8_t FM6_CAR[32] = {
+    0x28, 0x28, 0x24, 0x24, 0x2a, 0x2a, 0x28, 0x28, 0x28, 0x24, 0x24, 0x28, 0x28, 0x28, 0x28, 0x20,
+    0x20, 0x20, 0x26, 0x34, 0x36, 0x2e, 0x36, 0x3e, 0x3e, 0x34, 0x34, 0x29, 0x3a, 0x39, 0x3e, 0x3f};
+static inline uint32_t fm6_carriers(uint32_t a) { return FM6_CAR[a & 31u]; }
 
 /* ------------------------------------------------------- the operators --- */
-typedef struct {                 /* msfa FmOpParams */
-    int32_t level_in;            /* Q24 log2 */
+typedef struct {                 /* msfa FmOpParams (persistent across blocks) */
     int32_t gain_out;            /* Q24 */
-    int32_t freq;                /* Q24 cycles per sample */
     int32_t phase;               /* Q24 */
 } fm6_op_t;
 
@@ -327,24 +335,26 @@ typedef struct {                 /* msfa FmOpParams */
 /* one operator over the block: modulated by in (0: none), into out (add: += else =). Four loops, so none
  * tests a flag per sample */
 #define FM6_OP_LOOP(PH, STORE)                                                    \
-    for (i = 0; i < FM6_N; i++) {                                               \
-        g += dg;                                                                \
-        out[i] STORE (int32_t)(((int64_t)fm6_sin(PH) * g) >> 15);               \
-        phase = (int32_t)((uint32_t)phase + (uint32_t)freq);                    \
-    }
+    do {                                                                          \
+        int32_t *end = out + FM6_N;                                               \
+        while (out < end) {                                                       \
+            g += dg;                                                              \
+            *out++ STORE (int32_t)(((int64_t)fm6_sin(PH) * g) >> 15);             \
+            phase = (int32_t)((uint32_t)phase + (uint32_t)freq);                  \
+        }                                                                         \
+    } while (0)
 static __attribute__((noinline)) void fm6_op_run(int32_t *out, const int32_t *in, int32_t phase, int32_t freq,
                                                  int32_t g1, int32_t g2, int add)
 {
     int32_t dg = (g2 - g1 + (FM6_N >> 1)) >> FM6_LG_N, g = g1;
-    uint32_t i;
     if (in && add)
-        FM6_OP_LOOP(phase + in[i], +=)
+        FM6_OP_LOOP(phase + *in++, +=);
     else if (in)
-        FM6_OP_LOOP(phase + in[i], =)
+        FM6_OP_LOOP(phase + *in++, =);
     else if (add)
-        FM6_OP_LOOP(phase, +=)
+        FM6_OP_LOOP(phase, +=);
     else
-        FM6_OP_LOOP(phase, =)
+        FM6_OP_LOOP(phase, =);
 }
 
 /* the operator with feedback (fb: its last two outputs) */
@@ -352,51 +362,18 @@ static __attribute__((noinline)) void fm6_op_fb(int32_t *out, int32_t phase, int
                                                 int32_t *fb, int32_t shift, int add)
 {
     int32_t dg = (g2 - g1 + (FM6_N >> 1)) >> FM6_LG_N, g = g1, y0 = fb[0], y = fb[1];
-    uint32_t i;
-    for (i = 0; i < FM6_N; i++) {
+    int32_t *end = out + FM6_N;
+    while (out < end) {
         int32_t s = (y0 + y) >> (shift + 1);
         g += dg;
         y0 = y;
         y = (int32_t)(((int64_t)fm6_sin(phase + s) * g) >> 15);
-        out[i] = add ? out[i] + y : y;
+        *out = add ? *out + y : y;
+        out++;
         phase = (int32_t)((uint32_t)phase + (uint32_t)freq);
     }
     fb[0] = y0;
     fb[1] = y;
-}
-
-/* msfa FmCore::render: the six operators of algorithm alg into out (Q24), through the two modulator buses
- * bus (scratch: the part's, eng_fm6.c fm6_part_t, so that parts render on both cores). Unlike msfa, out
- * starts empty: the first carrier sounding writes it, the next ones add. Returns 0 when none sounded (out untouched) */
-static int fm6_core_render(int32_t *out, int32_t (*bus)[FM6_N], fm6_op_t *op, uint32_t alg, int32_t *fb, int32_t fb_shift)
-{
-    const uint8_t *a = FM6_ALG[alg & 31u];
-    uint8_t has[3] = {0, 0, 0};
-    uint32_t k;
-    for (k = 0; k < 6u; k++) {
-        uint32_t f = a[k], inbus = (f >> 4) & 3u, outbus = f & 3u;
-        int add = (f & FM6_OADD) != 0;
-        int32_t *o = outbus ? bus[outbus - 1u] : out;
-        int32_t g1 = op[k].gain_out, g2 = fm6_exp2(op[k].level_in - (14 << 24));
-        op[k].gain_out = g2;
-        if (g1 >= FM6_THRESH || g2 >= FM6_THRESH) {
-            if (!has[outbus])
-                add = 0;
-            if (inbus == 0u || !has[inbus]) {
-                if ((f & 0xc0u) == 0xc0u && fb_shift < 16)
-                    fm6_op_fb(o, op[k].phase, op[k].freq, g1, g2, fb, fb_shift, add);
-                else
-                    fm6_op_run(o, 0, op[k].phase, op[k].freq, g1, g2, add);
-            } else {
-                fm6_op_run(o, bus[inbus - 1u], op[k].phase, op[k].freq, g1, g2, add);
-            }
-            has[outbus] = 1;
-        } else if (!add) {
-            has[outbus] = 0;
-        }
-        op[k].phase = (int32_t)((uint32_t)op[k].phase + ((uint32_t)op[k].freq << FM6_LG_N));
-    }
-    return has[0];
 }
 
 /* ------------------------------------------------------------ the note --- */
@@ -458,9 +435,9 @@ static int32_t fm6_osc_base(const uint8_t *op, int32_t note, int32_t extra)
     int32_t det = op[FP_DET];
     if (!op[FP_MODE]) {
         int32_t lf = (int32_t)FM6_DETUNE[note] * (det - 7) + FM6_COARSE[op[FP_FC] & 31u] + extra;
-        return op[FP_FF] ? lf + FM6_FINE[op[FP_FF] % 100u] : lf;
+        return op[FP_FF] ? lf + FM6_FINE[fm6_mod100(op[FP_FF])] : lf;
     }
-    return ((4458616 * ((op[FP_FC] & 3) * 100 + op[FP_FF] % 100u)) >> 3) + (det > 7 ? 13457 * (det - 7) : 0);
+    return ((4458616 * ((op[FP_FC] & 3) * 100 + fm6_mod100(op[FP_FF]))) >> 3) + (det > 7 ? 13457 * (det - 7) : 0);
 }
 
 /* a note-on (msfa note init) of patch p, MIDI note `note` (transposed), velocity vel. fresh: from silence
@@ -489,7 +466,7 @@ static void fm6_note_init(fm6_note_t *n, const uint8_t *p, int32_t note, int32_t
     n->live = n->down = 1;
 }
 
-static void fm6_note_key(fm6_note_t *n, const uint8_t *p, int down)
+static __attribute__((noinline)) void fm6_note_key(fm6_note_t *n, const uint8_t *p, int down)
 {
     uint32_t k;
     for (k = 0; k < 6u; k++)
@@ -505,38 +482,67 @@ static int32_t fm6_note_logfreq(int32_t pitch16, int32_t fine)
     return FM6_LOGF0 + (int32_t)(((int64_t)pitch16 * ((1 << 24) / 12)) >> 4) + fine * 5909;
 }
 
-/* one block (msfa note compute): the LFO's value and delay (Q24), the note's log2 frequency, the patch's
- * algorithm and feedback (already through the macros), dt[k]: a pitch offset per operator (Q24),
- * modlvl: a level offset of the operators that are not carriers (Q24 log2). Writes out (Q24); 0 = silent
- * (out untouched) */
-static int fm6_note_compute(fm6_note_t *n, const uint8_t *p, int32_t *out, int32_t (*bus)[FM6_N], int32_t lfo_val,
-                             int32_t lfo_delay, int32_t logfreq, uint32_t alg, int32_t fb, const int32_t *dt, int32_t modlvl)
+/* per-block LFO pitch / amplitude modulation terms (once per part in fm6_block) */
+static void fm6_lfo_mod(fm6_lfo_t *l, const uint8_t *p, int32_t *pmod_out, uint32_t *amod_out)
 {
-    uint32_t pmd = (uint32_t)((p[FP_LPMD] % 100u) * 165u >> 6) * (uint32_t)lfo_delay;   /* Q32 */
+    int32_t lfo_val = fm6_lfo_sample(l), lfo_delay = fm6_lfo_delay(l);
+    uint32_t pmd = (uint32_t)((fm6_mod100(p[FP_LPMD]) * 165u) >> 6) * (uint32_t)lfo_delay;   /* Q32 */
     int32_t senslfo = FM6_PMS[p[FP_LPMS] & 7u] * (lfo_val - (1 << 23));
-    int32_t pmod = (int32_t)(((int64_t)pmd * senslfo) >> 39), pitch_mod;
-    uint32_t amd = (uint32_t)((p[FP_LAMD] % 100u) * 165u >> 6), amod, car = fm6_carriers(alg), k;
+    int32_t pmod = (int32_t)(((int64_t)pmd * senslfo) >> 39);
+    uint32_t amd = (uint32_t)((fm6_mod100(p[FP_LAMD]) * 165u) >> 6), amod;
     pmod = pmod < 0 ? -pmod : pmod;
-    pitch_mod = fm6_penv_get(&n->penv, p) + (senslfo < 0 ? -pmod : pmod);
+    *pmod_out = senslfo < 0 ? -pmod : pmod;
     amod = (uint32_t)(((int64_t)amd * lfo_delay) >> 8);                 /* Q24 */
-    amod = (uint32_t)(((int64_t)amod * ((1 << 24) - lfo_val)) >> 24);
+    *amod_out = (uint32_t)(((int64_t)amod * ((1 << 24) - lfo_val)) >> 24);
+}
+
+/* one block (msfa note compute + FmCore::render fused): per-block LFO pmod / amod, the note's log2
+ * frequency, the patch's algorithm and feedback (already through the macros), dt[k]: a pitch offset per
+ * operator (Q24), modlvl: a level offset of the operators that are not carriers (Q24 log2). Writes out
+ * (Q24) through the two modulator buses bus; 0 = silent (out untouched) */
+static int fm6_note_compute(fm6_note_t *n, const uint8_t *p, int32_t *out, int32_t (*bus)[FM6_N], int32_t lfo_pm,
+                             uint32_t amod, int32_t logfreq, uint32_t alg, int32_t fb, const int32_t *dt, int32_t modlvl)
+{
+    const uint8_t *a = FM6_ALG[alg & 31u];
+    int32_t pitch_mod = fm6_penv_get(&n->penv, p) + lfo_pm;
+    int32_t fb_shift = fb ? 8 - fb : 16;
+    uint8_t has[3] = {0, 0, 0};
+    uint32_t k;
     for (k = 0; k < 6u; k++) {
         const uint8_t *op = p + k * FP_OP;
+        uint32_t f = a[k], inbus = (f >> 4) & 3u, outbus = f & 3u;
+        int add = (f & FM6_OADD) != 0;
         int32_t level = fm6_env_get(&n->env[k], op);
         uint32_t ams = FM6_AMSENS[op[FP_AMS] & 3u];
-        n->op[k].freq = fm6_freq((n->fixed >> k) & 1u ? n->base[k] : logfreq + n->base[k] + pitch_mod + dt[k]);
+        int32_t freq = fm6_freq((n->fixed >> k) & 1u ? n->base[k] : logfreq + n->base[k] + pitch_mod + dt[k]);
+        int32_t g1 = n->op[k].gain_out, g2, phase = n->op[k].phase;
         if (ams) {                                 /* msfa: pt = exp(sensamp / 262144 * 0.07 + 12.2) */
             uint32_t sensamp = (uint32_t)(((uint64_t)amod * ams) >> 24);
             int32_t lg = FM6_AMS_C0 + (int32_t)(((uint64_t)sensamp * FM6_AMS_K) >> 10);
-            uint32_t pt = fm6_mant(lg) >> (30 - (lg >> 24));   /* 2^17.6 .. 2^24.1: the Q30 mantissa >> 13..6 (2.4.1: it
-                                                                * was shifted left, past 32 bits: a random level, noise) */
-            level -= (int32_t)(((uint64_t)(uint32_t)level * ((uint64_t)pt << 4)) >> 28);
+            uint32_t pt = fm6_mant(lg) >> (30 - (lg >> 24));   /* 2^17.6 .. 2^24.1: the Q30 mantissa >> 13..6 */
+            level -= (int32_t)(((uint64_t)(uint32_t)level * pt) >> 24);
         }
-        if (!((car >> k) & 1u))
+        if (outbus)
             level += modlvl;
-        n->op[k].level_in = level < 0 ? 0 : level > (17 << 24) ? 17 << 24 : level;
+        level = level < 0 ? 0 : level > (17 << 24) ? 17 << 24 : level;
+        g2 = fm6_exp2(level - (14 << 24));
+        n->op[k].gain_out = g2;
+        if (g1 >= FM6_THRESH || g2 >= FM6_THRESH) {
+            int32_t *o = outbus ? bus[outbus - 1u] : out;
+            const int32_t *in = inbus && has[inbus] ? bus[inbus - 1u] : 0;
+            if (!has[outbus])
+                add = 0;
+            if (!in && (f & 0xc0u) == 0xc0u && fb_shift < 16)
+                fm6_op_fb(o, phase, freq, g1, g2, n->fb, fb_shift, add);
+            else
+                fm6_op_run(o, in, phase, freq, g1, g2, add);
+            has[outbus] = 1;
+        } else if (!add) {
+            has[outbus] = 0;
+        }
+        n->op[k].phase = (int32_t)((uint32_t)phase + ((uint32_t)freq << FM6_LG_N));
     }
-    return fm6_core_render(out, bus, n->op, alg, n->fb, fb ? 8 - fb : 16);
+    return has[0];
 }
 
 /* the note can be dropped: every carrier silent for good (released and done, or held at a silent

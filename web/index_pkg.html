@@ -102,7 +102,6 @@ const TEXT = {
     direct: "USB ケーブルはパソコンに直接つないでください。Probe や Transporter などの機材は不要です。",
     brick: "万一インストールに失敗して起動しなくなった場合は、復旧に Transporter が必要です:",
     beta: "これはベータ版で、不安定な場合があります。このカスタムファームウェアを使ったことで FM-1 が壊れたり不具合が起きたりしても、作者は一切の責任を負いません。自己責任でお使いください。",
-    back: "公式ファームウェアに戻すには、M-VAVE 公式のアップデーター M-UPGRADE（Downloads → PC Software → M-UPGRADE）と公式ファームウェア（PC Firmware → FM-1、V16）が必要です。",
     nomidi: "このブラウザでは使えません。Chrome か Edge で開いてください。", loadfail: "読み込めませんでした: ",
     start: "開始します", verify: "確認中", loader: "書き込みモードに切り替え中", write: "書き込み中",
     reboot: "再起動中", done: "完了しました", stopped: "途中で止まりました。USB を挿し直してもう一度押してください。",
@@ -138,7 +137,6 @@ const TEXT = {
     direct: "Connect the USB cable directly to the computer. No probe or Transporter is needed.",
     brick: "If an install fails and the FM-1 no longer starts, recovering it needs a Transporter:",
     beta: "This is a beta and may be unstable. The author accepts no responsibility if your FM-1 is damaged or misbehaves because of this custom firmware. Use it at your own risk.",
-    back: "To go back to the official firmware you need M-VAVE's official updater, M-UPGRADE (Downloads → PC Software → M-UPGRADE), and the official firmware (PC Firmware → FM-1, V16).",
     nomidi: "This browser cannot do it. Open the page in Chrome or Edge.", loadfail: "Could not load: ",
     start: "Starting", verify: "Verifying", loader: "Switching to update mode", write: "Writing",
     reboot: "Restarting", done: "Done", stopped: "Stopped. Replug the USB cable and press Install again.",
@@ -210,7 +208,6 @@ window.addEventListener("beforeunload", (e) => { if (writing) { e.preventDefault
   try {
     /* (2.7) never the browser's old copy: a new build keeps the file's name (sloop-2.7.fwsc), and a copy kept from the
        build before is "damaged" here. no-cache asks the server first; a mismatch is fetched once more, bypassing the cache */
-    const sha = async (pkg) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", pkg))].map((b) => b.toString(16).padStart(2, "0")).join("");
     const get = async (cache) => {
       const r = await fetch(meta.pkg, { cache });
       if (!r.ok) throw new Error(`${meta.pkg}: HTTP ${r.status}`);
@@ -218,11 +215,14 @@ window.addEventListener("beforeunload", (e) => { if (writing) { e.preventDefault
     };
     const check = meta.sha256 && self.crypto && crypto.subtle;
     let pkg = await get("no-cache");
-    if (check && (await sha(pkg)) !== meta.sha256) pkg = await get("reload");
+    let h = check ? await sha256hex(pkg) : null;
+    if (check && h !== meta.sha256) {
+      pkg = await get("reload");
+      h = await sha256hex(pkg);
+    }
     if (productOf(pkg) !== meta.product) { sayK("badpkg"); return; }
-    if (check) {                                       /* a damaged download is never offered (the loader checks its CRC too) */
-      const h = await sha(pkg);
-      if (h !== meta.sha256) { sayK("badpkg"); log(`sha256 ${h}, expected ${meta.sha256}`); return; }
+    if (check && h !== meta.sha256) {                  /* a damaged download is never offered (the loader checks its CRC too) */
+      sayK("badpkg"); log(`sha256 ${h}, expected ${meta.sha256}`); return;
     }
     image = logicalImage(pkg);
     say(`SLOOP ${meta.version}`);

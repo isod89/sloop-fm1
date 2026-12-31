@@ -38,6 +38,11 @@ static const uint8_t WRAM[16][16] = {
     {0xFF, 0xFF, 0xFF, 0xFF, 0xAA, 0xAA, 0xAA, 0xAA, 0x55, 0x55, 0x55, 0x55, 0x00, 0x00, 0x00, 0x00},   /* STAIR: 4 levels */
 };
 #define Q4 2184                  /* one 4-bit step (2 * 2184 * 7.5 = 32760) */
+/* precomputed DC mean of each WRAM table: [0] 4-bit (sum * 2 * Q4 / 32), [1] 1-bit (sum * 32767 / 32) */
+static const int16_t WRAM_DC[2][16] = {
+    {0, -16380, -24570, 136, 0, 0, 0, 0, 2866, 136, 136, 136, 136, -136, -23068, 0},
+    {0, -16383, -24575, 2047, 0, 0, 0, 0, 6143, 2047, 2047, 2047, 2047, -2047, -30719, 0},
+};
 
 /* CHIP = STEP: CRSH as the envelope, CRSH / 4 = b: 0 constant volume, 1..16 a one-shot decay
  * (divider period 0..15), 17..31 a looping one (period 1..15) */
@@ -120,29 +125,28 @@ static void lofi_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     const int16_t *p = t->p;
     uint32_t chip = (uint32_t)p[P_E0], wave = (uint32_t)p[P_E1], i;
     uint32_t stepc = chip == CHIP_STEP;
-    uint32_t duty = stepc ? 0x20000000u * STEP_DUTY[(p[P_E2] / 32) & 3]
-                          : 0x20000000u * (1u + (uint32_t)p[P_E2] / 32u);   /* 12.5 / 25 / 37.5 / 50 % */
+    uint32_t duty = stepc ? 0x20000000u * STEP_DUTY[((uint32_t)p[P_E2] >> 5) & 3u]
+                          : 0x20000000u * (1u + ((uint32_t)p[P_E2] >> 5));   /* 12.5 / 25 / 37.5 / 50 % */
     int32_t crush = stepc ? 0 : p[P_E3];                /* STEP: CRSH is the envelope */
     int32_t bits = chip == CHIP_8BIT ? 8 : chip == CHIP_1BIT ? 1 : 4;
-    int32_t hold = 1 + crush / 8 + (chip == 1u ? 1 : 0);
+    int32_t hold = 1 + (int32_t)((uint32_t)crush >> 3) + (chip == 1u ? 1 : 0);
     int32_t lpk = 3000 + (p[P_E7] << 8) + (m->cutoff > 0 ? m->cutoff : 0);
     static const int8_t ARPS[4][3] = {{0, 0, 0}, {0, 12, 0}, {0, 4, 7}, {0, 3, 7}};
     int32_t ar = p[P_E6];
     int32_t pitch, held = v->s[0], cnt = v->s[1], lp = v->s[4];   /* state in locals: out[] may alias v->s[] */
     uint32_t inc, ph0 = v->ph[0], lfsr = (uint32_t)v->s[2];
-    const uint8_t *wr = WRAM[((uint32_t)p[P_E2] >> 3) & 15u];
-    int32_t wdc = 0;
-    if (wave == RW_WRAM) {                              /* the table's mean: no DC from lopsided shapes */
-        int32_t sum = 0;
-        for (i = 0; i < 16u; i++)
-            sum += bits == 1 ? ((wr[i] >> 7) + ((wr[i] >> 3) & 1)) * 2 - 2 : (wr[i] >> 4) + (wr[i] & 15) - 15;
-        wdc = bits == 1 ? sum * 32767 / 32 : sum * 2 * Q4 / 32;   /* (2 v - 15) Q4, or +-32767 at 1 bit */
-    }
+    uint32_t wi = ((uint32_t)p[P_E2] >> 3) & 15u;
+    const uint8_t *wr = WRAM[wi];
+    int32_t wdc = WRAM_DC[bits == 1][wi];
+    uint32_t noq = wave == RW_WRAM || (wave == RW_TRI && stepc);
+    int32_t qadd = noq ? 0 : (1 << (15 - bits));
+    int32_t qmask = (noq ? -1 : -(1 << (16 - bits))) & (crush > 64 ? ~4095 : -1);
+    amp_ramp_t amp = amp_init(m);
     /* sweep down, vibrato (uses the track LFO through m->pitch16 already) */
     if (v->s[3] < 4096)                                 /* past 2047 + an arp step the pitch is 0 anyway */
-        v->s[3] += p[P_E4] / 8;
+        v->s[3] += (int32_t)((uint32_t)p[P_E4] >> 3);
     v->s[5]++;
-    pitch = m->pitch16 - v->s[3] + ARPS[ar & 3][(v->s[5] / 28) % 3] * 16;   /* ~50 Hz, chip-style */
+    pitch = m->pitch16 - v->s[3] + ((ar & 3) ? ARPS[ar & 3][(v->s[5] / 28) % 3] * 16 : 0);   /* ~50 Hz, chip-style */
     inc = pitch_inc(clamp(pitch, 0, 2047));
     if (p[P_E5])
         inc += (uint32_t)(((int32_t)(inc >> 12) * (((osc_sine(v->ph[1]) >> 8) * p[P_E5]) >> 4)) >> 4);   /* no overflow */
@@ -150,16 +154,14 @@ static void lofi_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     if (lpk > 32767)
         lpk = 32767;
     for (i = 0; i < n; i++) {
-        int32_t s;
         if (--cnt <= 0) {
-            uint32_t q = bits < 16;                     /* quantise (the 4-bit tables are already) */
+            int32_t s;
             cnt = hold;
             switch (wave) {
             case RW_TRI:
                 if (stepc) {                            /* 32 steps, 4 bits: 15..0, 0..15 */
                     uint32_t k = ph0 >> 27;
                     s = (int32_t)(k < 16u ? 15u - k : k - 16u) * (2 * Q4) - 15 * Q4;
-                    q = 0;
                 } else {
                     s = osc_tri(ph0);
                 }
@@ -179,22 +181,17 @@ static void lofi_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
                 uint32_t k = ph0 >> 27, b = wr[k >> 1];
                 b = (k & 1u) ? b & 15u : b >> 4;
                 s = (bits == 1 ? (b >= 8u ? 32767 : -32767) : ((int32_t)b * 2 - 15) * Q4) - wdc;
-                q = 0;
                 break;
             }
             default:                                    /* minus its mean: no DC for narrow pulses */
                 s = (ph0 < duty ? 32767 : -32768) - ((int32_t)(duty >> 16) - 32768);
                 break;
             }
-            if (q)                                      /* rounded, not floored (floor = DC) */
-                s = ((s + (1 << (15 - bits))) >> (16 - bits)) << (16 - bits);
-            if (crush > 64)
-                s = (s >> 12) << 12;
-            held = s;
+            held = (s + qadd) & qmask;
         }
         ph0 += inc;
         lp += mulq15(clamp(held - lp, -65535, 65535), lpk);   /* (a WAVE / CHIP change mid-note: no wrap) */
-        out[i] += mulq15(mulq15(lp, amp_at(m, i)), VOICE_FS);
+        *out++ += mulq15(mulq15(lp, amp_step(&amp)), VOICE_FS);
     }
     v->ph[0] = ph0;
     v->s[0] = held;

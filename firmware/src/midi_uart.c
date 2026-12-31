@@ -97,7 +97,7 @@ static void um_drain(void)
     }
 }
 
-static void uart_midi_poll(void)                   /* TIMER5 ISR, same context as usb_poll */
+static __attribute__((noinline)) void uart_midi_poll(void) /* TIMER5 ISR, same context as usb_poll */
 {
     fm1_uart1_rx_take();                           /* acknowledges the pendings; the count is not used */
     um_drain();

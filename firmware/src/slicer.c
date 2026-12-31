@@ -44,7 +44,7 @@ static const uint16_t SL_PAT[SL_NPAT] = {
     0xBB5D,   /* 15 x.xxx.x.xx.xxx.x */
     0x7597,   /* 16 xxx.x..xx.x.xxx. */
 };
-static const uint8_t SL_DEN[6] = {2, 4, 8, 3, 6, 12};   /* P_SLRATE (N_SLDIV): a step = 1 / DEN beats */
+static const uint32_t SL_BASE50[6] = {26460u, 13230u, 6615u, 17640u, 8820u, 4410u};   /* (BEAT_U / SL_DEN) / 50 */
 
 static int16_t sl_buf[NTRK][SL_LEN] __attribute__((section(".pool")));
 typedef struct {
@@ -76,13 +76,13 @@ static void slicer_start(uint32_t pos)   /* seq_start: step 0 of every track, po
 static uint32_t sl_pattern(const track_t *t) { return SL_PAT[(uint32_t)(t->p[P_SLPAT] - 1) % SL_NPAT]; }
 
 /* the step clock enters the next step */
-static void sl_enter(const track_t *t, sl_t *s)
+static __attribute__((noinline)) void sl_enter(const track_t *t, sl_t *s)
 {
-    uint32_t mode = (uint32_t)t->p[P_SLCR], sw;
+    uint32_t mode = (uint32_t)t->p[P_SLCR], b50 = SL_BASE50[(uint32_t)t->p[P_SLRATE] % 6u], sw;
     s->pos = s->pos >= s->len ? s->pos - s->len : 0;   /* (the overshoot: no drift) */
     s->idx = (uint8_t)((s->idx + 1u) & 15u);
-    s->base = BEAT_U / SL_DEN[(uint32_t)t->p[P_SLRATE] % 6u];
-    sw = (uint32_t)clamp(t->p[P_SSWING] + song.g[G_SWING], 0, 100) * s->base / 200u;   /* as seq.c trk_grid */
+    s->base = b50 * 50u;
+    sw = ((uint32_t)clamp(t->p[P_SSWING] + song.g[G_SWING], 0, 100) * b50) >> 2;   /* as seq.c trk_grid */
     s->len = (s->idx & 1u) ? s->base - sw : s->base + sw;
     s->bit = (uint8_t)((sl_pattern(t) >> s->idx) & 1u);
     s->rp = 0;
@@ -155,6 +155,10 @@ static void slicer_track(const track_t *t, int32_t *b, uint32_t n)
     uint32_t k = (uint32_t)(t - trk), i = 0, bpm = (uint32_t)song.g[G_BPM];
     sl_t *s = &sl[k];
     int act = b && (t->p[P_SLCR] != SL_OFF || s->gc || s->w);
+    if (!act && n && s->pos < s->len && s->len - s->pos > (n - 1u) * bpm) {
+        s->pos += n * bpm;
+        return;
+    }
     while (i < n) {
         uint32_t m, left;
         while (s->pos >= s->len)

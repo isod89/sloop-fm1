@@ -52,21 +52,11 @@ static const param_desc_t *noise_desc(const track_t *t, uint32_t k)
     return 0;
 }
 
-/* phase increment of pitch p (1/16 semitone) past the table's top, up to one step a sample */
-static uint32_t noise_inc(int32_t p)
-{
-    uint32_t sh = 0, inc;
-    while (p > 2047) {
-        p -= 192;
-        sh++;
-    }
-    inc = pitch_inc((uint32_t)clamp(p, 0, 2047));
-    return sh && inc >= 0x80000000u >> (sh - 1u) ? 0xFFFFFFFFu : inc << sh;
-}
-/* (after 2.8.3) the same, unbounded (Q32: 2^32 = one clock a sample). LFSR: a clock past the sample rate steps the
- * register more than once a sample (the sequence read further on, as the register would be at that time): its pitch
- * goes on rising with the keys. It used to stop at one step a sample, so every note above it played the same pitch
- * (NZ ARCADE: TONE +84 semitones, the whole upper half of the keyboard; clipper-fm1 #10) */
+/* (after 2.8.3) phase increment of pitch p (1/16 semitone) past the table's top, unbounded (Q32: 2^32 = one clock
+ * a sample). LFSR: a clock past the sample rate steps the register more than once a sample (the sequence read further
+ * on, as the register would be at that time): its pitch goes on rising with the keys. It used to stop at one step a
+ * sample, so every note above it played the same pitch (NZ ARCADE: TONE +84 semitones, the whole upper half of the
+ * keyboard; clipper-fm1 #10) */
 static uint64_t noise_inc64(int32_t p)
 {
     uint32_t sh = 0;
@@ -77,6 +67,8 @@ static uint64_t noise_inc64(int32_t p)
     return (uint64_t)pitch_inc((uint32_t)clamp(p, 0, 2047)) << (sh < 20u ? sh : 20u);
 }
 #define NZ_STEPS_MAX 64u                              /* register steps a sample at most (64 x 44.1 kHz) */
+
+static int16_t nz_res[NPART], nz_k[NPART], nz_bpg[NPART];   /* per-part RES -> (k, bpg) cache (sentinel: nz_k == 0) */
 
 static uint32_t isqrt32(uint32_t x)
 {
@@ -140,11 +132,24 @@ static void noise_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
     g = SVF_G[cut >> 8];
     if (cut < (127 << 8))
         g += ((SVF_G[(cut >> 8) + 1] - g) * (cut & 255)) >> 8;
-    k = 8192 - res * 7800 / 127;                      /* damping, Q12: 2.0 .. 0.1 */
+    {
+        uint32_t pi = (uint32_t)(t - trk);
+        if (pi < NPART && nz_k[pi] && nz_res[pi] == res) {
+            k = nz_k[pi];
+            bpg = nz_bpg[pi];
+        } else {
+            k = 8192 - res * 7800 / 127;              /* damping, Q12: 2.0 .. 0.1 */
+            bpg = res ? (int32_t)isqrt32((uint32_t)k << 12) : 0;   /* band-pass x 1.5 sqrt(damping) */
+            if (pi < NPART) {
+                nz_res[pi] = (int16_t)res;
+                nz_k[pi] = (int16_t)k;
+                nz_bpg[pi] = (int16_t)bpg;
+            }
+        }
+    }
     a1 = (int32_t)((4096u << 13) / (uint32_t)(4096 + ((g * (g + k)) >> 12)));
     a2 = (a1 * g) >> 12;
     a3 = (a2 * g) >> 12;
-    bpg = (int32_t)isqrt32((uint32_t)k << 12);        /* band-pass x 1.5 sqrt(damping): its level holds with the Q */
     mix = res * 258;                                  /* low-pass -> band-pass, Q15 */
     {   /* level: make up most of what the filter takes from white noise (less for pink and brown), +12 dB for
          * the sparse DUST, the drift's level; Q12, mk in 1/256 octave: 2^(mk / 256), at most x 16 */
@@ -174,73 +179,139 @@ static void noise_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
             reg = (uint32_t)rng | 1u;
         reg &= mask;
     } else if (mode == NZ_META) {
-        inc = p[P_E7] || d16 ? noise_inc(m->pitch16 + p[P_E7] * 16 + d16) : m->inc;
+        if (p[P_E7] || d16) {
+            uint64_t q = noise_inc64(m->pitch16 + p[P_E7] * 16 + d16);
+            inc = q > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)q;
+        } else {
+            inc = m->inc;
+        }
     }
-    for (i = 0; i < n; i++) {
-        int32_t w, x, v1, v2, v3, y;
-        switch (mode) {
-        case NZ_DUST:
-        case NZ_ANLG: {
-            uint32_t r = noise32(&rng);
-            w = mode == NZ_ANLG ? (int32_t)(r >> 17) - 16384 : 0;
-            if ((int32_t)(r & 0xFFFFu) < thr) {       /* an impulse, random size and sign */
-                int32_t a = 8192 + (int32_t)((r >> 18) & 0x7FFFu);
-                w += (r & 0x20000u) ? a : -a;
+    {
+        amp_ramp_t ar = amp_init(m);
+        int32_t bpg3 = bpg * 3, mix3 = mix >> 3;
+        while (n) {
+            uint32_t cn = n > CTL ? CTL : n;
+            int32_t buf[CTL];
+            /* (a) source pass */
+            switch (mode) {
+            case NZ_ANLG:
+                if (!thr) {
+                    for (i = 0; i < cn; i++)
+                        buf[i] = (int32_t)(noise32(&rng) >> 17) - 16384;
+                } else {
+                    for (i = 0; i < cn; i++) {
+                        uint32_t r = noise32(&rng);
+                        int32_t w = (int32_t)(r >> 17) - 16384;
+                        if ((int32_t)(r & 0xFFFFu) < thr) {   /* an impulse, random size and sign */
+                            int32_t a = 8192 + (int32_t)((r >> 18) & 0x7FFFu);
+                            w += (r & 0x20000u) ? a : -a;
+                        }
+                        buf[i] = w;
+                    }
+                }
+                break;
+            case NZ_DUST:
+                for (i = 0; i < cn; i++) {
+                    uint32_t r = noise32(&rng);
+                    int32_t w = 0;
+                    if ((int32_t)(r & 0xFFFFu) < thr) {
+                        int32_t a = 8192 + (int32_t)((r >> 18) & 0x7FFFu);
+                        w = (r & 0x20000u) ? a : -a;
+                    }
+                    buf[i] = w;
+                }
+                break;
+            case NZ_LFSR:
+                for (i = 0; i < cn; i++) {
+                    uint64_t a = (uint64_t)ph + inc64;
+                    uint32_t ns = (uint32_t)(a >> 32);
+                    if (ns > NZ_STEPS_MAX)
+                        ns = NZ_STEPS_MAX;
+                    ph = (uint32_t)a;
+                    while (ns--)                      /* (after 2.8.3: as many steps as clocks in this sample) */
+                        reg = (reg >> 1) ^ (-(reg & 1u) & taps);
+                    buf[i] = (reg & 1u) ? 12000 : -12000;
+                }
+                break;
+            default: {
+                const uint32_t *sw = NOISE_SEQ[sel].w;
+                uint32_t slen = NOISE_SEQ[sel].len;
+                int32_t shi = NOISE_SEQ[sel].hi, slo = NOISE_SEQ[sel].lo;
+                for (i = 0; i < cn; i++) {
+                    uint32_t j = ((ph >> 16) * slen) >> 16;
+                    ph += inc;
+                    buf[i] = (sw[j >> 5] >> (j & 31u)) & 1u ? shi : slo;
+                }
+                break;
             }
-            break;
-        }
-        case NZ_LFSR: {
-            uint64_t a = (uint64_t)ph + inc64;
-            uint32_t ns = (uint32_t)(a >> 32) < NZ_STEPS_MAX ? (uint32_t)(a >> 32) : NZ_STEPS_MAX;
-            ph = (uint32_t)a;
-            while (ns--)                               /* (after 2.8.3: as many steps as clocks in this sample) */
-                reg = (reg >> 1) ^ (-(reg & 1u) & taps);
-            w = (reg & 1u) ? 12000 : -12000;
-            break;
-        }
-        default: {
-            uint32_t j = ((ph >> 16) * NOISE_SEQ[sel].len) >> 16;
-            ph += inc;
-            w = (NOISE_SEQ[sel].w[j >> 5] >> (j & 31u)) & 1u ? NOISE_SEQ[sel].hi : NOISE_SEQ[sel].lo;
-            break;
-        }
-        }
-        x = w;
-        if (colr) {                                   /* pink: three leaky poles (Kellet), brown: a leaky integrator */
-            int32_t pk;
-            b0 = clamp(((b0 * 32690) >> 15) + ((w * 3245) >> 15), -65535, 65535);   /* (after 2.8.3: bounded: a held */
-            b1 = clamp(((b1 * 31555) >> 15) + ((w * 9716) >> 15), -65535, 65535);   /* LFSR level grew them past 2^31 / 32690) */
-            b2 = ((b2 * 18678) >> 15) + ((w * 17247) >> 14);
-            pk = (b0 + b1 + b2 + ((w * 6055) >> 15)) >> 2;
-            if (colr <= (64 << 8)) {
-                x = w + mulq15(pk - w, cf);
-            } else {
-                br = clamp(((br * 32580) >> 15) + ((w * 3480) >> 15), -65535, 65535);
-                x = pk + mulq15(br - pk, cf);
             }
-        }
-        /* the SVF (dsp.c tsvf_lp, with the band-pass), rounded: at low cutoffs the floor of the shifts
-         * walked the integrators off zero (DC) */
-        v3 = x - ic2;
-        v1 = (a1 * ic1 + a2 * v3 + 4096) >> 13;
-        v2 = ic2 + ((a2 * ic1 + a3 * v3 + 4096) >> 13);
-        ic1 = clamp(2 * v1 - ic1, -150000, 150000);
-        ic2 = clamp(2 * v2 - ic2, -150000, 150000);
-        v1 = (v1 * bpg * 3) >> 13;
-        y = v2 + (((v1 - v2) * (mix >> 3)) >> 12);
-        y = soft_knee(((y >> 4) * gq) >> 8, 24000);
-        if (mode == NZ_META) {                        /* the knee bends a lopsided tone: a DC blocker, ~14 Hz */
-            reg += (uint32_t)(((y << 8) - (int32_t)reg) >> 9);
-            y -= (int32_t)reg >> 8;
-        }
-        if (crsh) {                                   /* hold 1..16 samples, 16 .. 4 bits */
-            if ((int32_t)--ph <= 0 || ph > 16u) {
-                ph = 1u + (uint32_t)crsh / 8u;
-                reg = (uint32_t)(y >> (crsh / 11) << (crsh / 11));
+            /* (b) color pass (pink: three leaky poles, brown: leaky integrator) */
+            if (colr) {
+                int brown = colr > (64 << 8);
+                for (i = 0; i < cn; i++) {
+                    int32_t w = buf[i], pk;
+                    if (!w) {                         /* b0, b1, br in [-65535, 65535]: decay stays in bounds */
+                        b0 = (b0 * 32690) >> 15;
+                        b1 = (b1 * 31555) >> 15;
+                        b2 = (b2 * 18678) >> 15;
+                        pk = (b0 + b1 + b2) >> 2;
+                        if (!brown) {
+                            buf[i] = mulq15(pk, cf);
+                        } else {
+                            br = (br * 32580) >> 15;
+                            buf[i] = pk + mulq15(br - pk, cf);
+                        }
+                    } else {
+                        b0 = clamp(((b0 * 32690) >> 15) + ((w * 3245) >> 15), -65535, 65535);
+                        b1 = clamp(((b1 * 31555) >> 15) + ((w * 9716) >> 15), -65535, 65535);
+                        b2 = ((b2 * 18678) >> 15) + ((w * 17247) >> 14);
+                        pk = (b0 + b1 + b2 + ((w * 6055) >> 15)) >> 2;
+                        if (!brown) {
+                            buf[i] = w + mulq15(pk - w, cf);
+                        } else {
+                            br = clamp(((br * 32580) >> 15) + ((w * 3480) >> 15), -65535, 65535);
+                            buf[i] = pk + mulq15(br - pk, cf);
+                        }
+                    }
+                }
             }
-            y = (int32_t)reg;
+            /* (c) SVF + soft knee (rounded: at low cutoffs the floor of the shifts walked integrators off zero) */
+            for (i = 0; i < cn; i++) {
+                int32_t v3 = buf[i] - ic2;
+                int32_t v1 = (a1 * ic1 + a2 * v3 + 4096) >> 13;
+                int32_t v2 = ic2 + ((a2 * ic1 + a3 * v3 + 4096) >> 13);
+                int32_t y = v2;
+                ic1 = clamp(2 * v1 - ic1, -150000, 150000);
+                ic2 = clamp(2 * v2 - ic2, -150000, 150000);
+                if (res) {
+                    v1 = (v1 * bpg3) >> 13;
+                    y = v2 + (((v1 - v2) * mix3) >> 12);
+                }
+                buf[i] = soft_knee(((y >> 4) * gq) >> 8, 24000);
+            }
+            if (mode == NZ_META) {                    /* the knee bends a lopsided tone: a DC blocker, ~14 Hz */
+                for (i = 0; i < cn; i++) {
+                    int32_t y = buf[i];
+                    reg += (uint32_t)(((y << 8) - (int32_t)reg) >> 9);
+                    buf[i] = y - ((int32_t)reg >> 8);
+                }
+            }
+            if (crsh) {                               /* hold 1..16 samples, 16 .. 4 bits */
+                uint32_t hold = 1u + ((uint32_t)crsh >> 3);
+                int32_t sh = (crsh * 373) >> 12;      /* exact crsh / 11 for 0..127 */
+                for (i = 0; i < cn; i++) {
+                    if ((int32_t)--ph <= 0 || ph > 16u) {
+                        ph = hold;
+                        reg = (uint32_t)(buf[i] >> sh) << sh;
+                    }
+                    buf[i] = (int32_t)reg;
+                }
+            }
+            for (i = 0; i < cn; i++)
+                out[i] += mulq15(mulq15(buf[i], amp_step(&ar)), VOICE_FS);
+            out += cn;
+            n -= cn;
         }
-        out[i] += voice_amp(y, m, i);
     }
     v->s[0] = ic1;
     v->s[1] = ic2;

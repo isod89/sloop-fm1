@@ -13,6 +13,13 @@
 #define UI_SMALL
 #endif
 #endif
+#ifndef UI_NOINLINE
+#if defined(__clang__)
+#define UI_NOINLINE UI_SMALL __attribute__((noinline))
+#else
+#define UI_NOINLINE UI_SMALL
+#endif
+#endif
 typedef struct {               /* proportional, see tools/gen_font.py */
     uint8_t h;
     uint8_t pad;               /* bitmap starts this many pixels left of the pen */
@@ -27,8 +34,15 @@ typedef struct {               /* proportional, see tools/gen_font.py */
 } felucca_font_t;
 #include "felucca_font.h"
 
+#ifndef CV_PX_DEFINED
+#define CV_PX_DEFINED
 #define CV_MAX (240u * 124u)      /* the graph strip is 240 x 124 */
-static uint16_t cv_px[CV_MAX] __attribute__((section(".pool")));
+static union {
+    uint16_t u16[CV_MAX];
+    uint32_t u32[CV_MAX / 2u];
+} cv_buf __attribute__((section(".pool"), aligned(4)));
+#define cv_px cv_buf.u16
+#endif
 static uint32_t cv_w, cv_h;
 static int32_t cv_oy;            /* y offset for graph drawing */
 
@@ -85,19 +99,19 @@ static const uint16_t TE_DIM_DEF[4] = {RGB(14, 40, 86), RGB(10, 66, 38), RGB(86,
 static uint16_t TE_COL[4] = {RGB(40, 124, 255), RGB(30, 204, 112), RGB(255, 198, 24), RGB(255, 98, 26)};
 static uint16_t TE_MID[4] = {RGB(26, 82, 170), RGB(20, 136, 76), RGB(170, 132, 16), RGB(170, 66, 18)};
 static uint16_t TE_DIM[4] = {RGB(14, 40, 86), RGB(10, 66, 38), RGB(86, 66, 8), RGB(86, 32, 8)};
-static uint16_t rgb565_scale(uint32_t c, uint32_t num, uint32_t den)
+UI_SMALL static uint16_t rgb565_scale(uint32_t c, uint32_t num, uint32_t den)
 {
     uint32_t r = ((c >> 11) & 31u) * num / den, g = ((c >> 5) & 63u) * num / den, b = (c & 31u) * num / den;
     return (uint16_t)(r << 11 | g << 5 | b);
 }
 static uint32_t st_crc32(const void *p, uint32_t n);   /* storage.c (zlib CRC-32, as the editor's) */
 /* a channel of an RGB565 colour on 0..255 (as the editor reads it: x * 8, x * 4, x * 8) */
-static int32_t rgb565_ch(uint32_t c, uint32_t k)
+UI_SMALL static int32_t rgb565_ch(uint32_t c, uint32_t k)
 {
     return k == 0u ? (int32_t)((c >> 11) & 31u) * 8 : k == 1u ? (int32_t)((c >> 5) & 63u) * 4 : (int32_t)(c & 31u) * 8;
 }
 /* one colour stands out from the background: one channel 96 or more apart */
-static int theme_apart(uint32_t c, uint32_t bg)
+UI_SMALL static int theme_apart(uint32_t c, uint32_t bg)
 {
     uint32_t k;
     for (k = 0; k < 3u; k++) {
@@ -110,7 +124,7 @@ static int theme_apart(uint32_t c, uint32_t bg)
 /* a theme as the editor sends it and flash keeps it: its magic, its CRC, a name of printable ASCII, and the strongest
  * step and the accent standing out from the background (a screen whose values or menu cursor cannot be seen would hide
  * the way back to COLOR). A first-beta THM1 (36 bytes) is turned into a THM2 in *t */
-static int theme_check(theme_t *t)
+UI_SMALL static int theme_check(theme_t *t)
 {
     uint32_t k;
     if (t->magic == THEME_MAGIC1) {
@@ -147,7 +161,7 @@ static uint16_t te_g[4] = {RGB(26, 26, 30), RGB(54, 54, 60), RGB(118, 118, 126),
 #define TE_G2 te_g[1]                    /* empty steps, dial tracks */
 #define TE_G3 te_g[2]                    /* labels */
 #define TE_G4 te_g[3]                    /* secondary text */
-static uint16_t te_gray(uint32_t c)
+UI_SMALL static uint16_t te_gray(uint32_t c)
 {
     uint32_t bg = pal_bg, k, out = 0;
     static const uint8_t SH[3] = {11, 5, 0}, MX[3] = {31, 63, 31};
@@ -162,7 +176,7 @@ static uint16_t te_gray(uint32_t c)
     return (uint16_t)out;
 }
 
-static void palette_set(uint32_t i)              /* built-in palette i, or the theme when it is chosen (2.7) */
+UI_SMALL static void palette_set(uint32_t i)              /* built-in palette i, or the theme when it is chosen (2.7) */
 {
     uint32_t k;
     int cu = theme_shown();
@@ -183,15 +197,20 @@ static inline uint16_t swap16(uint32_t c) { return (uint16_t)(((c >> 8) & 0xFFu)
 
 static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
 {
-    uint32_t i, n;
+    uint32_t i, n, pairs;
+    uint16_t sc = swap16(bg);
+    uint32_t pair = (uint32_t)sc | ((uint32_t)sc << 16);
     if (w * h > CV_MAX)
         h = CV_MAX / w;
     lcd_sync();                     /* the last blit may still read cv_px */
     cv_w = w;
     cv_h = h;
     n = w * h;
-    for (i = 0; i < n; i++)
-        cv_px[i] = swap16(bg);
+    pairs = n >> 1;
+    for (i = 0; i < pairs; i++)
+        cv_buf.u32[i] = pair;
+    if (n & 1u)
+        cv_px[n - 1u] = sc;
 }
 
 static void cv_blit(uint32_t x, uint32_t y) { lcd_blit(x, y, cv_w, cv_h, cv_px); }
@@ -230,12 +249,21 @@ static void cv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
 
 static void cv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
 {
-    int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
-    int32_t dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
-    int32_t err = dx + dy, guard = 2000;
+    int32_t dx, sx, dy, sy, err, guard = 2000;
+    uint16_t sc;
+    if ((y0 + cv_oy < 0 && y1 + cv_oy < 0) || (y0 + cv_oy >= (int32_t)cv_h && y1 + cv_oy >= (int32_t)cv_h))
+        return;
+    dx = x1 > x0 ? x1 - x0 : x0 - x1;
+    sx = x0 < x1 ? 1 : -1;
+    dy = y1 > y0 ? y0 - y1 : y1 - y0;
+    sy = y0 < y1 ? 1 : -1;
+    err = dx + dy;
+    sc = swap16(c);
     while (guard--) {                       /* bounded: a line is never longer than 480 px */
         int32_t e2 = 2 * err;               /* both tests use the same error value */
-        cv_pset(x0, y0, c);
+        int32_t py = y0 + cv_oy;
+        if ((uint32_t)x0 < cv_w && (uint32_t)py < cv_h)
+            cv_px[(uint32_t)py * cv_w + (uint32_t)x0] = sc;
         if (x0 == x1 && y0 == y1)
             break;
         if (e2 >= dy) {
@@ -261,42 +289,6 @@ static uint32_t glyph(const felucca_font_t *f, uint32_t ch)
     return ch - f->first;
 }
 
-/* text, alpha-blended onto the background with colour c; returns the end x */
-static int32_t cv_text(int32_t x, int32_t y, const felucca_font_t *f, const char *s, uint16_t c)
-{
-    uint16_t ramp[16];
-    uint32_t a;
-    for (a = 0; a < 16u; a++)
-        ramp[a] = rgb565_over(c, a, 15u);              /* (on black: c * a / 15, as before) */
-    for (; *s; s++) {
-        uint32_t gi = glyph(f, (uint8_t)*s), gx, gy, w, bpr;
-        const uint8_t *gd;
-        w = f->bw[gi];
-        gd = f->data + f->off[gi];
-        if (f->bits == 1u) {                           /* on / off pixels: full colour where a bit is set */
-            uint32_t sw = w >> f->sh;
-            for (gy = 0; gy < f->h; gy++)
-                for (gx = 0; gx < w; gx++) {
-                    uint32_t i = (gy >> f->sh) * sw + (gx >> f->sh);
-                    if ((gd[i >> 3] >> (7u - (i & 7u))) & 1u)
-                        cv_pset(x - f->pad + (int32_t)gx, y + (int32_t)gy, ramp[15]);
-                }
-            x += f->adv[gi];
-            continue;
-        }
-        bpr = ((w >> f->sh) + 1u) / 2u;
-        for (gy = 0; gy < f->h; gy++)
-            for (gx = 0; gx < w; gx++) {
-                uint32_t sx = gx >> f->sh, v = gd[(gy >> f->sh) * bpr + sx / 2u];
-                v = (sx & 1u) ? (v & 15u) : (v >> 4);
-                if (v)
-                    cv_pset(x - f->pad + (int32_t)gx, y + (int32_t)gy, ramp[v]);
-            }
-        x += f->adv[gi];
-    }
-    return x;
-}
-
 static int32_t text_w(const felucca_font_t *f, const char *s)
 {
     int32_t w = 0;
@@ -305,8 +297,140 @@ static int32_t text_w(const felucca_font_t *f, const char *s)
     return w;
 }
 
+/* text, alpha-blended onto the background with colour c; returns the end x */
+static int32_t cv_text(int32_t x, int32_t y, const felucca_font_t *f, const char *s, uint16_t c)
+{
+    int32_t y0 = y + cv_oy;
+    if (y0 + (int32_t)f->h <= 0 || y0 >= (int32_t)cv_h)
+        return x + text_w(f, s);
+    if (f->bits == 1u) {                               /* on / off pixels: full colour where a bit is set */
+        uint16_t sc = swap16(c);
+        uint32_t gy0 = y0 < 0 ? (uint32_t)(-y0) : 0u;
+        uint32_t gy1 = (int32_t)f->h > (int32_t)cv_h - y0 ? (uint32_t)((int32_t)cv_h - y0) : f->h;
+        for (; *s; s++) {
+            uint32_t gi = glyph(f, (uint8_t)*s), w = f->bw[gi], sw = w >> f->sh, gy, gx;
+            const uint8_t *gd = f->data + f->off[gi];
+            int32_t bx = x - (int32_t)f->pad;
+            if (w && bx + (int32_t)w > 0 && bx < (int32_t)cv_w) {
+                uint32_t gx0 = bx < 0 ? (uint32_t)(-bx) : 0u;
+                uint32_t gx1 = (int32_t)w > (int32_t)cv_w - bx ? (uint32_t)((int32_t)cv_w - bx) : w;
+                for (gy = gy0; gy < gy1; gy++) {
+                    uint32_t row = (gy >> f->sh) * sw;
+                    uint16_t *dst = cv_px + (uint32_t)(y0 + (int32_t)gy) * cv_w + (uint32_t)(bx + (int32_t)gx0);
+                    for (gx = gx0; gx < gx1; gx++, dst++) {
+                        uint32_t i = row + (gx >> f->sh);
+                        if ((gd[i >> 3] >> (7u - (i & 7u))) & 1u)
+                            *dst = sc;
+                    }
+                }
+            }
+            x += f->adv[gi];
+        }
+        return x;
+    }
+    {
+        uint16_t ramp[16];
+        uint32_t a;
+        for (a = 1u; a < 16u; a++)
+            ramp[a] = swap16(rgb565_over(c, a, 15u));  /* (on black: c * a / 15, as before) */
+        for (; *s; s++) {
+            uint32_t gi = glyph(f, (uint8_t)*s), gx, gy, w = f->bw[gi], bpr = ((w >> f->sh) + 1u) / 2u;
+            const uint8_t *gd = f->data + f->off[gi];
+            int32_t bx = x - (int32_t)f->pad;
+            for (gy = 0; gy < f->h; gy++) {
+                int32_t py = y0 + (int32_t)gy;
+                if ((uint32_t)py >= cv_h)
+                    continue;
+                for (gx = 0; gx < w; gx++) {
+                    int32_t px = bx + (int32_t)gx;
+                    if ((uint32_t)px < cv_w) {
+                        uint32_t sx = gx >> f->sh, v = gd[(gy >> f->sh) * bpr + sx / 2u];
+                        v = (sx & 1u) ? (v & 15u) : (v >> 4);
+                        if (v)
+                            cv_px[(uint32_t)py * cv_w + (uint32_t)px] = ramp[v];
+                    }
+                }
+            }
+            x += f->adv[gi];
+        }
+    }
+    return x;
+}
+
+UI_SMALL static int32_t cv_text_r(int32_t rx, int32_t y, const felucca_font_t *f, const char *s, uint16_t c)
+{
+    return cv_text(rx - text_w(f, s), y, f, s, c);
+}
+
+UI_SMALL static void te_text_c(int32_t cx, int32_t y, const char *s, uint16_t c)   /* centred on cx */
+{
+    cv_text(cx - text_w(&FONT_S, s) / 2, y, &FONT_S, s, c);
+}
+
+UI_SMALL static void cv_frame(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
+{
+    cv_rect(x, y, w, 1, c);
+    cv_rect(x, y + h - 1, w, 1, c);
+    cv_rect(x, y, 1, h, c);
+    cv_rect(x + w - 1, y, 1, h, c);
+}
+
+UI_SMALL static uint32_t str_hash(uint32_t h, const char *s)
+{
+    while (*s)
+        h = (h ^ (uint8_t)*s++) * 16777619u;
+    return h;
+}
+
+UI_SMALL static void str_cat(char *dst, const char *src, uint32_t cap)
+{
+    uint32_t n = 0;
+    if (!cap)
+        return;
+    while (n + 1u < cap && dst[n])
+        n++;
+    while (n + 1u < cap && *src)
+        dst[n++] = *src++;
+    dst[n] = 0;
+}
+
+UI_SMALL static void fmt_signed(char *dst, int32_t v)
+{
+    char t[12];
+    uint32_t u = (uint32_t)(v < 0 ? -v : v), n = 0, i = 0;
+    if (v > 0)
+        dst[i++] = '+';
+    else if (v < 0)
+        dst[i++] = '-';
+    do {
+        t[n++] = (char)('0' + u % 10u);
+        u /= 10u;
+    } while (u);
+    while (n--)
+        dst[i++] = t[n];
+    dst[i] = 0;
+}
+
+#define SEG7_SKIP (1u << 16)          /* sentinel > 0xFFFF: skip unlit segments (0 can be a theme colour) */
+UI_SMALL static void draw_seg7(int32_t x, int32_t y, int32_t w, int32_t h, int32_t t, int d, uint16_t on, uint32_t off)
+{
+    static const uint8_t SEG[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};   /* gfedcba */
+    uint32_t m = d >= 0 && d <= 9 ? SEG[d] : 0u;
+    int32_t hh = h / 2, i;
+    const int32_t rx[7] = {x + t, x + w - t, x + w - t, x + t, x, x, x + t};
+    const int32_t ry[7] = {y, y + t, y + hh, y + h - t, y + hh, y + t, y + hh - t / 2};
+    const int32_t rw[7] = {w - 2 * t, t, t, w - 2 * t, t, t, w - 2 * t};
+    const int32_t rh[7] = {t, hh - t, hh - t, t, hh - t, hh - t, t};
+    for (i = 0; i < 7; i++) {
+        if ((m >> i) & 1u)
+            cv_rect(rx[i], ry[i], rw[i], rh[i], on);
+        else if (off <= 0xFFFFu)
+            cv_rect(rx[i], ry[i], rw[i], rh[i], (uint16_t)off);
+    }
+}
+
 /* one-shot: text in a box, cleared to black, blitted */
-static void draw_text_box(uint32_t x, uint32_t y, uint32_t w, const felucca_font_t *f, const char *s,
+UI_SMALL static void draw_text_box(uint32_t x, uint32_t y, uint32_t w, const felucca_font_t *f, const char *s,
                           uint16_t c, int align)
 {
     int32_t tw = text_w(f, s), tx = 0;

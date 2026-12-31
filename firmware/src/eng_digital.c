@@ -19,28 +19,35 @@ static void digital_note_on(track_t *t, voice_t *v)
 }
 
 /* operator increment = carrier * ratio (Q8) without 32-bit overflow; kept below Nyquist */
-static inline uint32_t fm_ratio_inc(uint32_t inc, uint32_t r)
+static uint32_t fm_op_inc(uint32_t inc8, int32_t idx)
 {
-    uint32_t lim = 0x73000000u / r;                      /* (inc >> 8) * r must stay < 0x73000000 */
-    return (inc >> 8) > lim ? 0x73000000u : (inc >> 8) * r;
+    uint64_t p;
+    if ((uint32_t)idx >= 15u)
+        idx %= 15;
+    p = (uint64_t)inc8 * RATIO_Q8[idx];
+    return p > 0x73000000u ? 0x73000000u : (uint32_t)p;
 }
-
-static inline uint32_t digital_mod(int32_t x, int32_t idx) { return (uint32_t)(x * idx) * 2065u; }
 
 static void digital_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     const int16_t *p = t->p;
     uint32_t alg = (uint32_t)p[P_E0] & 7u, i;
-    uint32_t i1 = m->inc;
-    uint32_t i2 = fm_ratio_inc(m->inc, RATIO_Q8[p[P_E1] % 15]), i3 = fm_ratio_inc(m->inc, RATIO_Q8[p[P_E2] % 15]);
-    uint32_t i4 = fm_ratio_inc(m->inc, RATIO_Q8[p[P_E3] % 15]);
+    uint32_t i1 = m->inc, inc8 = i1 >> 8;
+    uint32_t i2 = fm_op_inc(inc8, p[P_E1]), i3 = fm_op_inc(inc8, p[P_E2]), i4 = fm_op_inc(inc8, p[P_E3]);
     int32_t me, idx, fb = p[P_E6], fb1, fb2;                 /* fb1, fb2: op 4 feedback history */
+    uint32_t idxk, fbk, m3k, m2k, m1k;
     uint32_t ph0, ph1, ph2, ph4;
+    amp_ramp_t amp = amp_init(m);
     /* modulator envelope: decays (MODDEC) towards 25 %, per block */
     v->s[4] += mulq16((1 << 22) - v->s[4], ENV_EXP[p[P_E5] & 127]);
     me = v->s[4] >> 9;                                         /* Q15 */
     idx = (p[P_E4] * me) >> 15;                                 /* 0..127 */
     idx = clamp(idx + ((m->cutoff + m->shape - (64 << 8)) >> 8) + (v->vel - 96) / 4, 0, 127);
+    idxk = (uint32_t)idx * 2065u;
+    fbk = (uint32_t)fb * 2065u;
+    m3k = ((0x79u >> alg) & 1u) ? idxk : 0u;                   /* alg 0,3,4,5,6: op4 -> op3 */
+    m2k = ((0x27u >> alg) & 1u) ? idxk : 0u;                   /* alg 0,1,2,5: -> op2 */
+    m1k = alg < 6u ? idxk : 0u;                                /* alg 0..5: -> op1 */
     ph0 = v->ph[0];                                             /* state in locals: out[] may alias v->s[] */
     ph1 = v->ph[1];
     ph2 = v->ph[2];
@@ -48,61 +55,21 @@ static void digital_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, con
     fb1 = v->s[5];
     fb2 = v->s[6];
     for (i = 0; i < n; i++) {
-        int32_t o1, o2, o3, o4, s;
-        o4 = sine_i((ph4 + digital_mod((fb1 + fb2) >> 1, fb)));
+        int32_t o4 = sine_i(ph4 + (uint32_t)((fb1 + fb2) >> 1) * fbk);
+        int32_t o3 = sine_i(ph2 + (uint32_t)o4 * m3k);
+        int32_t m2 = alg == 1u ? (o3 + o4) >> 1 : alg == 5u ? o4 : o3;
+        int32_t o2 = sine_i(ph1 + (uint32_t)m2 * m2k);
+        int32_t m1 = alg == 2u ? (o2 + o4) >> 1 : alg == 3u ? (o2 + o3) >> 1 : alg == 5u ? o4 : o2;
+        int32_t o1 = sine_i(ph0 + (uint32_t)m1 * m1k);
+        int32_t s = alg < 4u ? o1 : alg == 4u ? (o1 + o3) >> 1 : alg < 7u ? mulq15(o1 + o2 + o3, 10923)
+                                                                          : (o1 + o2 + o3 + o4) >> 2;
         fb2 = fb1;
         fb1 = o4;
-        switch (alg) {
-        case 0:
-            o3 = sine_i((ph2 + digital_mod(o4, idx)));
-            o2 = sine_i((ph1 + digital_mod(o3, idx)));
-            s = sine_i((ph0 + digital_mod(o2, idx)));
-            break;
-        case 1:
-            o3 = sine_i(ph2);
-            o2 = sine_i((ph1 + digital_mod((o3 + o4) >> 1, idx)));
-            s = sine_i((ph0 + digital_mod(o2, idx)));
-            break;
-        case 2:
-            o3 = sine_i(ph2);
-            o2 = sine_i((ph1 + digital_mod(o3, idx)));
-            s = sine_i((ph0 + digital_mod((o2 + o4) >> 1, idx)));
-            break;
-        case 3:
-            o3 = sine_i((ph2 + digital_mod(o4, idx)));
-            o2 = sine_i(ph1);
-            s = sine_i((ph0 + digital_mod((o2 + o3) >> 1, idx)));
-            break;
-        case 4:
-            o3 = sine_i((ph2 + digital_mod(o4, idx)));
-            o2 = sine_i(ph1);
-            o1 = sine_i((ph0 + digital_mod(o2, idx)));
-            s = (o1 + o3) >> 1;
-            break;
-        case 5:
-            o3 = sine_i((ph2 + digital_mod(o4, idx)));
-            o2 = sine_i((ph1 + digital_mod(o4, idx)));
-            o1 = sine_i((ph0 + digital_mod(o4, idx)));
-            s = mulq15(o1 + o2 + o3, 10923);           /* / 3 without a divide */
-            break;
-        case 6:
-            o3 = sine_i((ph2 + digital_mod(o4, idx)));
-            o2 = sine_i(ph1);
-            o1 = sine_i(ph0);
-            s = mulq15(o1 + o2 + o3, 10923);           /* / 3 without a divide */
-            break;
-        default:
-            o3 = sine_i(ph2);
-            o2 = sine_i(ph1);
-            o1 = sine_i(ph0);
-            s = (o1 + o2 + o3 + o4) >> 2;
-            break;
-        }
         ph0 += i1;
         ph1 += i2;
         ph2 += i3;
         ph4 += i4;
-        out[i] += mulq15(mulq15(s, amp_at(m, i)), VOICE_FS);   /* full-scale sines: 6 dB below the others */
+        *out++ += mulq15(mulq15(s, amp_step(&amp)), VOICE_FS);   /* full-scale sines: 6 dB below the others */
     }
     v->ph[0] = ph0;
     v->ph[1] = ph1;

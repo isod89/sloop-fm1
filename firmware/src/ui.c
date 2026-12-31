@@ -86,13 +86,18 @@ static struct {
     char msg[24];
     uint32_t enc_t[NE];
     /* drawn-state cache */
-    char col[4][32];
     char focus_l[8], focus_v[8], focus_u[8];   /* the touched column, shown large */
     char big_l[4][8], big_v[4][10], big_u[4][8];   /* the four columns, for the big values (2.4: pages without a graph) */
     uint16_t big_c[4];
     uint32_t graph_sig, head_sig, foot_sig, frame;
     uint8_t graph_top;           /* the graph strip's top G_OY rows hold something */
 } ui;
+#ifndef FELUCCA_ARRANGER
+#define FELUCCA_ARRANGER 0
+#endif
+#ifndef UI_HOME
+#define UI_HOME (FELUCCA_ARRANGER ? 0u : (uint32_t)ui.home)
+#endif
 
 UI_SMALL static const page_t *cur_page(void) { return &PAGES[ui.page]; }
 static int32_t accel(uint32_t role, int32_t s, int32_t range);   /* ui_input.c */
@@ -124,8 +129,8 @@ UI_SMALL static void ui_message(const char *s) { ui_say(s, ""); }
 UI_SMALL static void page_entered(void)
 {
     const page_t *pg = cur_page();
-    song.seq_mode = !ui.home && pg->fam == FAM_SEQ;
-    if (!ui.home && pg->fam == FAM_GLO && pg->id[0] == G_CH1 && song.g[G_ROUTE]) {   /* (2.6) GLO > MIDI while MIDI 2 >
+    song.seq_mode = !UI_HOME && pg->fam == FAM_SEQ;
+    if (!UI_HOME && pg->fam == FAM_GLO && pg->id[0] == G_CH1 && song.g[G_ROUTE]) {   /* (2.6) GLO > MIDI while MIDI 2 >
                                                                                    * IN sets the channels aside */
         if (song.g[G_ROUTE] == 1)
             ui_message("IN = CLOCK: NO NOTES");
@@ -144,7 +149,7 @@ UI_SMALL static void page_entered(void)
 /* (2.6) GLO > MIDI: two tracks never share a channel (it would play the first only, the other silent): a channel
  * turned (a knob, the editor, a backup) onto one another track has goes on to the next free one, the way it was
  * turned, and says whose it was. Every frame (ui_input) */
-UI_SMALL static void midi_chan_fix(void)
+UI_SMALL static __attribute__((noinline)) void midi_chan_fix(void)
 {
     static const uint8_t ID[4] = {G_CH1, G_CH2, G_CH3, G_DRCH};
     static int16_t was[4] = {-1, -1, -1, -1};
@@ -336,10 +341,10 @@ UI_SMALL static void note_walk(int32_t dir)
 }
 UI_SMALL static uint32_t note_force(const step_t *st, uint32_t k)   /* 0 GHOST .. 3 HARD, 4 ACC (the step's accent) */
 {
-    uint32_t l = (st->lvl >> (2u * k)) & 3u;
+    static const uint8_t LV_RANK[4] = {2, 0, 1, 3};
     if (st->flags & SF_ACCENT)
         return 4u;
-    return l == LV_GHOST ? 0u : l == LV_SOFT ? 1u : l == LV_HARD ? 3u : 2u;
+    return LV_RANK[(st->lvl >> (2u * k)) & 3u];
 }
 UI_SMALL static void note_force_set(step_t *st, uint32_t k, uint32_t f)
 {
@@ -366,7 +371,6 @@ UI_SMALL static void note_del_one(step_t *st, uint32_t k)   /* note k out of a c
 UI_SMALL static void note_del(track_t *t, uint32_t i, uint32_t k)   /* one note of a chord; the last one: the step */
 {
     step_t *st = &t->step[i];
-    uint32_t j, c;
     if (!step_on(st))
         return;
     if (st->n <= 1u) {
@@ -383,14 +387,7 @@ UI_SMALL static void note_del(track_t *t, uint32_t i, uint32_t k)   /* one note 
             return;
         }
     }
-    for (j = k; j + 1u < st->n; j++)
-        st->note[j] = st->note[j + 1u];
-    st->lvl = drop2(st->lvl, k);
-    st->rat = drop2(st->rat, k);
-    c = (st->flags & SF_CONT_ALL) / SF_CONT0;
-    c = (c & ((1u << k) - 1u)) | ((c >> (k + 1u)) << k);
-    st->flags = (uint8_t)((st->flags & ~SF_CONT_ALL) | c * SF_CONT0);
-    st->n--;
+    note_del_one(st, k);
 }
 UI_SMALL static int step_free(const track_t *t, uint32_t i)   /* nothing there: no note, no TIE */
 {
@@ -500,7 +497,7 @@ UI_SMALL static void note_name(char *b, uint32_t n)
 
 UI_SMALL static void open_family(uint32_t fam)
 {
-    if (!ui.home && cur_page()->fam == fam) {          /* same button again: next page */
+    if (!UI_HOME && cur_page()->fam == fam) {          /* same button again: next page */
         uint32_t i = ui.page + 1u;
         while (i < NPAGES && PAGES[i].fam == fam && !page_shown(&PAGES[i]))
             i++;                                        /* (not a page of another engine: EDIT > FILTER) */
@@ -525,7 +522,7 @@ UI_SMALL static int page_walk(int32_t s)
     uint32_t i, fam = pg->fam, n = 0;
     int32_t cur = -1, to;
     uint8_t idx[16];                               /* (2.7: GLO has 9 pages with MIDI 3) */
-    if (ui.home || pg->scope == SC_SONG || pg->scope == SC_DRUM)
+    if (UI_HOME || pg->scope == SC_SONG || pg->scope == SC_DRUM)
         return 0;
     for (i = 0; i < NPAGES && n < 16u; i++) {
         if (PAGES[i].fam != fam || PAGES[i].scope == SC_SONG || PAGES[i].scope == SC_DRUM || !page_shown(&PAGES[i]))
@@ -550,7 +547,7 @@ UI_SMALL static int page_walk(int32_t s)
 UI_SMALL static void page_fix(void)
 {
     uint32_t i = ui.page, fam = PAGES[i].fam;
-    if (ui.home || page_shown(&PAGES[i]))
+    if (UI_HOME || page_shown(&PAGES[i]))
         return;
     while (i > 0u && PAGES[i - 1u].fam == fam && !page_shown(&PAGES[i - 1u]))
         i--;
@@ -961,7 +958,7 @@ UI_SMALL static int preset_go_to(track_t *t, uint32_t n)
  * rest of the factory list, then the user presets), and PC_USER_BANK the user presets straight (PC n = user preset n).
  * Bank 0 and no CC 0 are the old behaviour. The drum track ignores the bank (one GM kit). */
 #define PC_USER_BANK 8u
-UI_SMALL static void pc_poll(void)
+UI_SMALL static __attribute__((noinline)) void pc_poll(void)
 {
     uint32_t i;
     for (i = 0; i < NTRK; i++) {
@@ -1119,7 +1116,7 @@ UI_SMALL static void ml_knob(const track_t *t, uint32_t id)
     ml_arm = 1;
 }
 /* each frame: a CC heard for the picked parameter is learned */
-UI_SMALL static void ml_poll(void)
+UI_SMALL static __attribute__((noinline)) void ml_poll(void)
 {
     uint32_t cc = ml_heard, r;
     char a[16], b[16];

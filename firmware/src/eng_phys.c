@@ -80,10 +80,11 @@ static const int8_t PHYS_DETUNE[PX_NSYMP] = {1, -1, 0};   /* 1/16 semitone (6 ce
  * bytes: SYMP (the largest: a string and three sympathetic lines) two slots, the other models three
  * smaller ones (a string or a modal bank). A switch of layout starts the part's notes over, as a MODEL
  * change under a note always did. SYMP plays two voices (phys_poly), the others three. */
-#define PHYS_SLOT_BIG ((sizeof(phys_slot_t) + 7u) & ~7u)
-#define PHYS_SLOT_SMALL ((__builtin_offsetof(phys_slot_t, u) + sizeof(px_string_t) + 7u) & ~7u)
+#define PHYS_SLOT_BIG ((sizeof(phys_slot_t) + 3u) & ~3u)
+#define PHYS_SLOT_SMALL ((__builtin_offsetof(phys_slot_t, u) + sizeof(px_string_t) + 3u) & ~3u)
 #define PHYS_ARENA (2u * PHYS_SLOT_BIG > 3u * PHYS_SLOT_SMALL ? 2u * PHYS_SLOT_BIG : 3u * PHYS_SLOT_SMALL)
 _Static_assert(sizeof(px_modal_t) <= sizeof(px_string_t), "a small PHYS slot holds MODAL and MEMB too");
+_Static_assert(PHYS_ARENA == 8196u, "PHYS_ARENA is 8196 B");
 static uint8_t phys_lay[NPART];          /* 1 + the layout the slots are in (0 small, 1 SYMP), 0 = none yet */
 static uint32_t phys_poly(const track_t *t)
 {
@@ -96,14 +97,19 @@ static phys_slot_t *phys_slot_of(track_t *t, voice_t *v)
     if (t < &trk[0] || t >= &trk[NPART])
         return 0;
     p = (uint32_t)(t - trk);
-    i = (uint32_t)(v - t->v);
     big = (uint32_t)t->p[P_E0] % PM_COUNT == PM_SYMP;
-    if (i >= phys_poly(t))
+    if (v == &t->v[0])
+        i = 0;
+    else if (v == &t->v[1])
+        i = 1;
+    else if (!big && v == &t->v[2])
+        i = 2;
+    else
         return 0;
     a = (uint8_t *)eng_arena_of(t, ENGI_PHYS);
     sz = big ? PHYS_SLOT_BIG : PHYS_SLOT_SMALL;
     if (phys_lay[p] != big + 1u) {                       /* the other layout: every slot starts over */
-        for (k = 0; k < phys_poly(t); k++)
+        for (k = 0; k < (big ? 2u : 3u); k++)
             ((phys_slot_t *)(a + k * sz))->model = 0xFF;
         phys_lay[p] = (uint8_t)(big + 1u);
     }
@@ -121,10 +127,12 @@ static void phys_reset(phys_slot_t *S, uint32_t md, uint32_t seed)
     seed |= 1u;
     switch (md) {
     case PM_STRING:
-    case PM_SYMP:                                        /* (the main string is the union's px_string_t) */
-        S->u.s.rng = seed;
-        S->u.s.src = 1u << 30;
+    case PM_SYMP: {
+        px_string_base_t *sb = md == PM_SYMP ? &S->u.y.s : &S->u.s.b;
+        sb->rng = seed;
+        sb->src = 1u << 30;
         break;
+    }
     default:
         S->u.m.rng = seed;
         break;
@@ -144,8 +152,11 @@ static void phys_note_on(track_t *t, voice_t *v)
     case PM_MEMB:
         S->u.m.trig = 1;                                 /* a retrigger strikes the ringing body again */
         break;
-    default:                                             /* STRNG, SYMP */
-        S->u.s.trig = 1;
+    case PM_STRING:
+        S->u.s.b.trig = 1;
+        break;
+    default:                                             /* SYMP */
+        S->u.y.s.trig = 1;
         break;
     }
 }
@@ -179,45 +190,50 @@ static void phys_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
         n = CTL;
     if (S->model != md)                                  /* MODEL changed under a sounding note */
         phys_reset(S, md, rng());
-    switch (md) {
-    case PM_MODAL: {
-        px_modal_blk_t B;
-        px_modal_block(&B, &S->u.m, f0, strc, brit, damp, acc, pos * 129, bow);   /* pos 0..1/4 */
-        px_modal_run(&B, &S->u.m, y, ax, n);
-        break;
-    }
-    case PM_MEMB: {
-        px_modal_blk_t B;
-        px_memb_block(&B, &S->u.m, f0, strc, brit, damp, acc, pos * 516, p[P_E6] * 6192);   /* BEND 0..12 st */
-        px_modal_run(&B, &S->u.m, y, ax, n);
-        break;
-    }
-    case PM_STRING: {
-        px_string_blk_t B;
-        px_string_block(&B, &S->u.s, f0, strc, brit, damp, acc, bow, pos * 516);   /* 0..1/2 period */
-        px_string_excite(&B, &S->u.s, ax, n);
-        px_string_run(&B, &S->u.s, ax, y, n);
-        break;
-    }
-    default: {                                           /* SYMP */
-        px_string_blk_t B;
-        uint32_t f[PX_NSYMP];
-        phys_symp_pitches(t, m, f);
-        px_string_block(&B, &S->u.y.s, f0, 16384 - p[P_E6] * 129, brit, damp, acc, 0, 0);   /* BUZZ: STRC 0.25 .. 0 */
-        px_string_excite(&B, &S->u.y.s, ax, n);
-        px_string_run(&B, &S->u.y.s, ax, y, n);
-        px_symp_block(&S->u.y, f, brit, damp, pos * 516);
-        px_symp_run(&S->u.y, y, y, n);
-        break;
-    }
-    }
-    for (i = 0; i < n; i++) {
-        int32_t s = px_m(y[i] + px_m(ax[i], exc, 15), g, 20), a = s < 0 ? -s : s;
-        if (a > 24000) {                                 /* soft knee: only peaks saturate */
-            a = 24000 + (softclip(clamp(a - 24000, 0, 1 << 20) * 2) >> 1);
-            s = s < 0 ? -a : a;
+    if (md == PM_MODAL || md == PM_MEMB) {
+        if (md == PM_MODAL)
+            px_modal_block(&S->u.m, f0, strc, brit, damp, acc, pos * 129, bow);   /* pos 0..1/4 */
+        else
+            px_memb_block(&S->u.m, f0, strc, brit, damp, acc, pos * 516, p[P_E6] * 6192);   /* BEND 0..12 st */
+        px_modal_run(&S->u.m, y, ax, n);
+    } else {
+        int symp = md == PM_SYMP;
+        px_string_base_t *sb = symp ? &S->u.y.s : &S->u.s.b;
+        px_string_block(sb, f0, symp ? 16384 - p[P_E6] * 129 : strc, brit, damp, acc,
+                        symp ? 0 : bow, symp ? 0 : pos * 516);   /* BUZZ: STRC 0.25 .. 0; pos: 0..1/2 period */
+        px_string_excite(sb, ax, n);
+        px_string_run(sb, symp ? 0 : S->u.s.sline, ax, y, n);
+        if (symp) {
+            px_symp_t *Y = &S->u.y;
+            uint32_t c = (uint32_t)p[P_E1] >> 4;
+            int32_t k0 = c < 7u ? (int32_t)c : 7;
+            int32_t k1 = c < 7u ? m->pitch16 : p[P_ROOT];
+            int32_t amt = pos * 516;
+            if (!Y->valid || Y->key[0] != k0 || Y->key[1] != k1 || Y->key[2] != brit ||
+                Y->key[3] != damp || Y->key[4] != amt) {
+                uint32_t f[PX_NSYMP];
+                Y->key[0] = k0;
+                Y->key[1] = k1;
+                Y->key[2] = brit;
+                Y->key[3] = damp;
+                Y->key[4] = amt;
+                Y->valid = 1;
+                phys_symp_pitches(t, m, f);
+                px_symp_block(Y, f, brit, damp, amt);
+            }
+            px_symp_run(Y, y, y, n);
         }
-        out[i] += voice_amp(s, m, i) << 1;
+    }
+    if (exc) {
+        for (i = 0; i < n; i++)
+            y[i] += px_m(ax[i], exc, 15);
+    }
+    {
+        amp_ramp_t ar = amp_init(m);
+        for (i = 0; i < n; i++) {
+            int32_t s = soft_knee(px_m(y[i], g, 20), 24000);
+            out[i] += mulq15(mulq15(s, amp_step(&ar)), VOICE_FS) << 1;
+        }
     }
 }
 

@@ -12,8 +12,8 @@ Input
                ink = brightness (or alpha, if the PNG has transparency), quantised to
                2 bits: 0 = background, 1 / 2 / 3 = a third / two thirds / full ink.
 
-Output: per icon cell*cell 2-bit pixels, row-major, 4 pixels per byte, first pixel in the
-high bits (12 x 12 -> 36 B), plus the enum ICON_<NAME> and FELUCCA_ICONS_N (the number of
+Output: each icon indexes shared rows of 2-bit pixels, four pixels per byte, first pixel in the
+high bits, plus the enum ICON_<NAME> and FELUCCA_ICONS_N (the number of
 drawn icons; 0 when the PNG, the JSON or Pillow is missing, so the firmware builds without).
 """
 import json
@@ -74,17 +74,33 @@ def main(out, assets=ASSETS):
         lines.append("    ICON_COUNT\n};")
     n = len(cells) if cells else 0
     lines.append(f"#define FELUCCA_ICONS_N {n}")
+    size = 0
     if n:
-        bpi = (cell * cell + 3) // 4
-        lines.append(f"#define ICON_BYTES {bpi}")
-        lines.append(f"static const uint8_t ICON_DATA[{n}][{bpi}] = {{")
-        for name, px in zip(names, cells):
-            px = px + [0] * (-len(px) % 4)
-            b = [(px[i] << 6) | (px[i + 1] << 4) | (px[i + 2] << 2) | px[i + 3] for i in range(0, len(px), 4)]
-            lines.append("    {" + ", ".join(f"0x{v:02x}" for v in b) + f"}},   /* {name} */")
+        rows = {}
+        indices = []
+        stride = (cell + 3) // 4
+        for px in cells:
+            icon = []
+            for y in range(cell):
+                row = tuple(px[y * cell:(y + 1) * cell])
+                icon.append(rows.setdefault(row, len(rows)))
+            indices.append(icon)
+        index_size = 1 if len(rows) <= 256 else 2
+        if len(rows) > 65536:
+            raise SystemExit("too many distinct icon rows")
+        lines.append(f"static const uint8_t ICON_ROWS[{len(rows)}][{stride}] = {{")
+        for row in rows:
+            padded = row + (0,) * (-cell % 4)
+            packed = [sum(padded[i + j] << (6 - 2 * j) for j in range(4)) for i in range(0, cell, 4)]
+            lines.append("    {" + ", ".join(f"0x{v:02x}" for v in packed) + "},")
         lines.append("};")
+        lines.append(f"static const uint{8 * index_size}_t ICON_DATA[{n}][{cell}] = {{")
+        for name, icon in zip(names, indices):
+            lines.append("    {" + ", ".join(map(str, icon)) + f"}},   /* {name} */")
+        lines.append("};")
+        size = len(rows) * stride + n * cell * index_size
     Path(out).write_text("\n".join(lines) + "\n")
-    print(f"icons: {n} of {len(names)} ({note}), {n * ((cell * cell + 3) // 4)} B")
+    print(f"icons: {n} of {len(names)} ({note}), {size} B")
 
 
 if __name__ == "__main__":

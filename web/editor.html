@@ -659,7 +659,7 @@
   .lssound { width: 100%; color: var(--fg); }
   .lsnav { padding: 3px 8px; }
   .lsprog { height: 3px; background: var(--s2); }
-  .lsprog i { display: block; height: 100%; width: 0; background: var(--c); }
+  .lsprog i { display: block; height: 100%; width: 100%; transform-origin: left; transform: scaleX(0); background: var(--c); }
   .lsbody { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 6px; align-items: start; }
   .lsknobs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 0; justify-items: center; }
   .lstrip .lk { width: 100%; min-width: 0; }
@@ -677,7 +677,7 @@
   .lfd .ff { position: absolute; left: 0; right: 0; bottom: 0; background: var(--c); opacity: .85; }
   .lfd .fc { position: absolute; left: -3px; right: -3px; height: 6px; background: var(--fg); }
   .lfd .fm { position: relative; width: 6px; background: var(--s2); }
-  .lfd .fm i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: var(--t2); transition: height 80ms linear; }
+  .lfd .fm i { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; transform-origin: bottom; transform: scaleY(0); background: var(--t2); transition: transform 80ms linear; }
   .lfd:focus-visible .fc { background: var(--c); }
   .lvfxg { margin-top: 10px; }
   .lvfxg > .dim { display: block; margin-bottom: 4px; text-transform: lowercase; }
@@ -1360,7 +1360,7 @@ function frame(cmd, args = []) {
 function unframe(d) {
   if (!d || d.length < 6 || d[0] !== 0xF0 || d[d.length - 1] !== 0xF7) return null;
   if (d[1] !== HDR[0] || d[2] !== HDR[1] || d[3] !== HDR[2]) return null;
-  return { cmd: d[4], a: Array.from(d.slice(5, d.length - 1)) };
+  return { cmd: d[4], a: d.subarray ? Array.from(d.subarray(5, d.length - 1)) : d.slice(5, d.length - 1) };
 }
 
 class Reader {
@@ -1659,7 +1659,7 @@ function replyMatches(cmd, args, a) {
     case CMD.TRACK_MIX: case CMD.TRACK_DUMP: case CMD.DRUM_STEP: return a[0] === args[0];
     case CMD.WATCH: return (a[0] & 1) === (args[0] & 1);   /* bit 1: v4 firmware only */
     case CMD.TRACK_STEP: case CMD.TRACK_PARAM: return a[0] === args[0] && a[1] === args[1];
-    case CMD.BK_GET: return a[0] === args[0] && [0, 1, 2, 3, 4].every((k) => a[2 + k] === args[1 + k]);
+    case CMD.BK_GET: return a[0] === args[0] && a[2] === args[1] && a[3] === args[2] && a[4] === args[3] && a[5] === args[4] && a[6] === args[5];
     case CMD.BK_PUT: return a[0] === args[0] && a[1] === args[1];
     case CMD.LOCK_GET: case CMD.MICRO_GET: case CMD.FILL_GET: return a[0] === args[0];
     case CMD.LOCK_SET: return a[0] === args[0] && a[1] === args[1] && a[2] === args[2];
@@ -1817,21 +1817,30 @@ SMP.MAX_DATA = SMP.SLOT_SIZE - SMP.DATA_OFF;
 
 /* groups of up to 7 bytes, each preceded by their top bits */
 function pack7(b) {
-  const out = [];
-  for (let i = 0; i < b.length; i += 7) {
-    const g = Array.from(b.slice(i, i + 7));
-    out.push(g.reduce((m, x, j) => m | (((x >> 7) & 1) << j), 0));
-    for (const x of g) out.push(x & 0x7F);
+  const len = b.length, out = new Array(len + Math.ceil(len / 7));
+  let o = 0;
+  for (let i = 0; i < len; i += 7) {
+    const end = i + 7 < len ? i + 7 : len;
+    let m = 0;
+    const mh = o++;
+    for (let j = 0, k = i; k < end; j++, k++) {
+      const x = b[k];
+      if (x & 0x80) m |= 1 << j;
+      out[o++] = x & 0x7F;
+    }
+    out[mh] = m;
   }
   return out;
 }
 function unpack7(a) {
-  const out = [];
-  for (let i = 0; i < a.length; i += 8) {
+  const len = a.length, out = new Uint8Array(len - Math.ceil(len / 8));
+  let o = 0;
+  for (let i = 0; i < len; i += 8) {
     const top = a[i];
-    for (let j = 0; j < 7 && i + 1 + j < a.length; j++) out.push(a[i + 1 + j] | (((top >> j) & 1) << 7));
+    const end = i + 8 < len ? i + 8 : len;
+    for (let j = 0, k = i + 1; k < end; j++, k++) out[o++] = a[k] | (((top >> j) & 1) << 7);
   }
-  return Uint8Array.from(out);
+  return out;
 }
 
 const CRC_TABLE = (() => {
@@ -1849,10 +1858,10 @@ const IMA_STEP = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 3
 const IMA_IDX = [-1, -1, -1, -1, 2, 4, 6, 8];
 /* IMA ADPCM, 4 bit, low nibble first, from predictor 0 / index 0 -> {data, pred, idx} (state at loopStart) */
 function imaEncode(s, loopStart = 0) {
-  let pred = 0, idx = 0, atLoop = [0, 0];
-  const nib = new Uint8Array(s.length + (s.length & 1));
-  for (let n = 0; n < s.length; n++) {
-    if (n === loopStart) atLoop = [pred, idx];
+  let pred = 0, idx = 0, lpPred = 0, lpIdx = 0;
+  const len = s.length, out = new Uint8Array((len + 1) >> 1);
+  for (let n = 0; n < len; n++) {
+    if (n === loopStart) { lpPred = pred; lpIdx = idx; }
     const step = IMA_STEP[idx];
     let diff = s[n] - pred, code = 0;
     if (diff < 0) { code = 8; diff = -diff; }
@@ -1860,13 +1869,13 @@ function imaEncode(s, loopStart = 0) {
     if (diff >= step) { code |= 4; diff -= step; vd += step; }
     if (diff >= step >> 1) { code |= 2; diff -= step >> 1; vd += step >> 1; }
     if (diff >= step >> 2) { code |= 1; vd += step >> 2; }
-    pred = Math.max(-32768, Math.min(32767, code & 8 ? pred - vd : pred + vd));
-    idx = Math.max(0, Math.min(88, idx + IMA_IDX[code & 7]));
-    nib[n] = code;
+    pred = code & 8 ? pred - vd : pred + vd;
+    if (pred < -32768) pred = -32768; else if (pred > 32767) pred = 32767;
+    idx += IMA_IDX[code & 7];
+    if (idx < 0) idx = 0; else if (idx > 88) idx = 88;
+    if (n & 1) out[n >> 1] |= code << 4; else out[n >> 1] = code;
   }
-  const out = new Uint8Array(nib.length >> 1);
-  for (let k = 0; k < nib.length; k += 2) out[k >> 1] = nib[k] | (nib[k + 1] << 4);
-  return { data: out, pred: atLoop[0], idx: atLoop[1] };
+  return { data: out, pred: lpPred, idx: lpIdx };
 }
 
 /* WAV: PCM 8/16/24/32 or float, any channel count, mixed to mono -> {sr, x} (gen_samples.read_any_wav) */
@@ -1912,19 +1921,31 @@ function parseWav(buf) {
 
 /* gen_samples.resample: moving average over the ratio, then linear interpolation */
 function resample(x, sr, to) {
-  if (sr === to) return Array.from(x);
+  const n = x.length;
+  if (sr === to) return x instanceof Float64Array ? x.slice() : Float64Array.from(x);
   if (sr > to) {
     const k = Math.max(1, pyRound(sr / to));
     if (k > 1) {
-      const y = new Array(x.length);
-      for (let i = 0; i < x.length; i++) { let s = 0; for (let j = i; j < Math.min(x.length, i + k); j++) s += x[j]; y[i] = s / k; }
+      const y = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        let s = 0;
+        const end = i + k < n ? i + k : n;
+        for (let j = i; j < end; j++) s += x[j];
+        y[i] = s / k;
+      }
       x = y;
     }
   }
-  const step = sr / to, out = [];
-  let p = 0;
-  while (p < x.length - 1) { const i = Math.floor(p), f = p - i; out.push(x[i] * (1 - f) + x[i + 1] * f); p += step; }
-  return out;
+  if (n <= 1) return new Float64Array(0);
+  const step = sr / to, lim = n - 1;
+  const out = new Float64Array(Math.ceil(lim / step) + 16);
+  let p = 0, o = 0;
+  while (p < lim) {
+    const i = Math.floor(p), f = p - i;
+    out[o++] = x[i] * (1 - f) + x[i + 1] * f;
+    p += step;
+  }
+  return o === out.length ? out : out.subarray(0, o);
 }
 function pyRound(v) { const f = Math.floor(v), r = v - f; return r > 0.5 ? f + 1 : r < 0.5 ? f : (f % 2 ? f + 1 : f); }
 
@@ -2392,20 +2413,39 @@ const bank = {
 function u35enc(v) { v >>>= 0; return [0, 1, 2, 3, 4].map((k) => Math.floor(v / 2 ** (7 * k)) & 0x7F); }
 function u35dec(r) { let v = 0; for (let k = 0; k < 5; k++) v += r.b() * 2 ** (7 * k); return v >>> 0; }
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_CODES = Uint8Array.from(B64, (c) => c.charCodeAt(0));
+const B64_INV = (() => {
+  const t = new Int8Array(128).fill(-1);
+  for (let i = 0; i < B64.length; i++) t[B64.charCodeAt(i)] = i;
+  return t;
+})();
 function b64enc(b) {
-  let s = "";
-  for (let i = 0; i < b.length; i += 3) {
-    const n = (b[i] << 16) | ((b[i + 1] || 0) << 8) | (b[i + 2] || 0);
-    s += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + (i + 1 < b.length ? B64[(n >> 6) & 63] : "=") + (i + 2 < b.length ? B64[n & 63] : "=");
+  const len = b.length;
+  if (!len) return "";
+  const chunks = [], buf = new Uint8Array(16384);
+  let p = 0;
+  for (let i = 0; i < len; i += 3) {
+    const has1 = i + 1 < len, has2 = i + 2 < len;
+    const n = (b[i] << 16) | ((has1 ? b[i + 1] : 0) << 8) | (has2 ? b[i + 2] : 0);
+    buf[p++] = B64_CODES[(n >> 18) & 63];
+    buf[p++] = B64_CODES[(n >> 12) & 63];
+    buf[p++] = has1 ? B64_CODES[(n >> 6) & 63] : 61;
+    buf[p++] = has2 ? B64_CODES[n & 63] : 61;
+    if (p === 16384) { chunks.push(String.fromCharCode.apply(null, buf)); p = 0; }
   }
-  return s;
+  if (p) chunks.push(String.fromCharCode.apply(null, p === 16384 ? buf : buf.subarray(0, p)));
+  return chunks.length === 1 ? chunks[0] : chunks.join("");
 }
 function b64dec(s) {
-  s = String(s).replace(/[^A-Za-z0-9+/]/g, "");
-  const out = new Uint8Array((s.length * 3) >> 2);
+  s = String(s);
+  const len = s.length, out = new Uint8Array(Math.floor(len * 3 / 4));
   let o = 0, acc = 0, bits = 0;
-  for (const c of s) {
-    acc = ((acc << 6) | B64.indexOf(c)) & 0xFFFFFF;
+  for (let i = 0; i < len; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 128) continue;
+    const v = B64_INV[c];
+    if (v < 0) continue;
+    acc = ((acc << 6) | v) & 0xFFFFFF;
     bits += 6;
     if (bits >= 8) { bits -= 8; out[o++] = (acc >> bits) & 255; }
   }
@@ -3921,7 +3961,33 @@ function previewToggleDrum(step, lane) {
   return d;
 }
 function previewSnapshot(st, includeSamples = false) {
-  const state = JSON.parse(JSON.stringify({ tracks: st.tracks, g: st.g, sel: st.sel, solo: st.solo }));
+  const tracks = new Array(st.tracks.length);
+  for (let k = 0; k < st.tracks.length; k++) {
+    const tr = st.tracks[k];
+    const step = new Array(tr.step.length);
+    for (let i = 0; i < tr.step.length; i++) {
+      const s = tr.step[i];
+      step[i] = { ...s, notes: s.notes.slice() };
+    }
+    let dstep = null;
+    if (tr.dstep) {
+      dstep = new Array(tr.dstep.length);
+      for (let i = 0; i < tr.dstep.length; i++) {
+        const d = tr.dstep[i];
+        dstep[i] = { ...d, lvl: d.lvl.slice(), rat: d.rat.slice() };
+      }
+    }
+    const locks = new Array(tr.locks.length);
+    for (let i = 0; i < tr.locks.length; i++) locks[i] = { ...tr.locks[i] };
+    tracks[k] = {
+      engine: tr.engine, preset: tr.preset, drum: tr.drum,
+      fm6: tr.fm6 ? tr.fm6.slice() : null,
+      p: tr.p.slice(), step, dstep,
+      micro: tr.micro.slice(), locks,
+      fill: tr.fill.slice(),
+    };
+  }
+  const state = { tracks, g: st.g.slice(), sel: st.sel, solo: st.solo };
   if (includeSamples) state.samples = st.smp.map((s) => s.flash.slice());
   if (st.dsyn) {
     const bank = DSYN.bankEncode(st.dsyn);
@@ -4559,7 +4625,12 @@ const WAVE_IC = { SIN: "waveform_sine", TRI: "waveform_triangle_ac", SAW: "wavef
 /* options can hold an icon only where the browser draws the picker itself; a native menu would show a box */
 const RICH_SELECT = typeof CSS !== "undefined" && CSS.supports && CSS.supports("appearance", "base-select");
 function icon(name) { return el("span", { class: "ic", "aria-hidden": "true", text: String.fromCharCode(GLYPH[name]) }); }
-function setLabel(e, txt) { e.replaceChildren(...(e.dataset.ic ? [icon(e.dataset.ic)] : []), txt); }
+function setLabel(e, txt) {
+  const k = (e.dataset.ic || "") + "\0" + txt;
+  if (e._lbl === k) return;
+  e._lbl = k;
+  e.replaceChildren(...(e.dataset.ic ? [icon(e.dataset.ic)] : []), txt);
+}
 /* icons stay hidden (html:not(.fk)) until the face has loaded; on failure, or from file://, words only */
 (async () => {
   try {
@@ -5403,26 +5474,31 @@ function renderPreview() {
 }
 function renderPreviewSummary() {
   const box = $("preview-summary");
+  let txt, title;
   if ($("preview-status").dataset.error === "true" || previewStarting) {
-    box.textContent = previewStarting ? t("previewLoading") : $("preview-status").textContent;
-    box.title = box.textContent;
-    return;
+    txt = previewStarting ? t("previewLoading") : $("preview-status").textContent;
+    title = txt;
+  } else if (!mock || !dev?.dump) {
+    txt = t("previewConnect");
+    title = null;
+  } else {
+    const k = mock.state.sel, track = mock.state.tracks[k];
+    const name = k === 3 ? t("drum") : (dev.names[track.engine] || [])[track.preset] || t("track");
+    const position = previewPlaying ? previewPositions[k] : -1;
+    const muted = !!track.p[40] || !!(mock.state.solo && !(mock.state.solo & (1 << k)));
+    let state = t(previewPlaying ? "previewRunning" : "previewStopped");
+    if (position >= 0) {
+      const step = (k === 3 ? track.dstep : track.step)[position];
+      const notes = k === 3 ? DRUM_LANES.filter((_, lane) => step?.on & (1 << lane)).map(([, name]) => name) :
+        step?.time === 0 ? step.notes.slice(0, step.n).map(noteName) : [];
+      const sound = muted ? t("previewMuted") : notes.length ? notes.join(" + ") : step?.time === 1 ? t("previewTie") : t("previewRest");
+      state = `${t("previewStep")} ${position + 1}/${track.p[29]} · ${sound}`;
+    }
+    txt = `${t("track")} ${k + 1} · ${name} · ${state}`;
+    title = txt + (tab === "song" ? " · " + t("previewSongHint") : "");
   }
-  if (!mock || !dev?.dump) { box.textContent = t("previewConnect"); return; }
-  const k = mock.state.sel, track = mock.state.tracks[k];
-  const name = k === 3 ? t("drum") : (dev.names[track.engine] || [])[track.preset] || t("track");
-  const position = previewPlaying ? previewPositions[k] : -1;
-  const muted = !!track.p[40] || !!(mock.state.solo && !(mock.state.solo & (1 << k)));
-  let state = t(previewPlaying ? "previewRunning" : "previewStopped");
-  if (position >= 0) {
-    const step = (k === 3 ? track.dstep : track.step)[position];
-    const notes = k === 3 ? DRUM_LANES.filter((_, lane) => step?.on & (1 << lane)).map(([, name]) => name) :
-      step?.time === 0 ? step.notes.slice(0, step.n).map(noteName) : [];
-    const sound = muted ? t("previewMuted") : notes.length ? notes.join(" + ") : step?.time === 1 ? t("previewTie") : t("previewRest");
-    state = `${t("previewStep")} ${position + 1}/${track.p[29]} · ${sound}`;
-  }
-  box.textContent = `${t("track")} ${k + 1} · ${name} · ${state}`;
-  box.title = box.textContent + (tab === "song" ? " · " + t("previewSongHint") : "");
+  if (box._txt !== txt) { box._txt = txt; box.textContent = txt; }
+  if (title !== null && box._title !== title) { box._title = title; box.title = title; }
 }
 $("preview-disclosure").addEventListener("click", () => {
   previewExpanded = !previewExpanded;
@@ -5607,103 +5683,173 @@ function previewSequenceCells(k, lane = -1) {
   }
   return cells;
 }
+let previewDataRev = 0, previewSeqUi = null;
+function previewTrackPageUI(k, track, len, page) {
+  const trUi = previewSeqUi.tracks[k];
+  const hidePages = len <= 16;
+  const pageTxt = `${page + 1}–${Math.min(page + 16, len)}`;
+  if (trUi.pagesEl.textContent !== pageTxt) trUi.pagesEl.textContent = pageTxt;
+  trUi.pagesEl.hidden = hidePages;
+  for (const [b, key, disabled] of [[trUi.prevBtn, "previewPrevSteps", page === 0], [trUi.nextBtn, "previewNextSteps", page + 16 >= len]]) {
+    b.hidden = hidePages; b.disabled = disabled;
+    const lbl = `${t(key)} · ${t("track")} ${k + 1}`;
+    if (b.title !== lbl) { b.setAttribute("aria-label", lbl); b.title = lbl; }
+  }
+  const stamp = `${previewDataRev}:${len}:${page}:${lang}:${k < 3 ? previewNotes[k] : 0}`;
+  if (trUi.patternStamp !== stamp) {
+    trUi.patternStamp = stamp;
+    const steps = k === 3 ? track.dstep : track.step;
+    for (const item of trUi.cells) {
+      const { cell, col: i, lane } = item, index = page + i, s = steps[index];
+      const notes = k < 3 && s && s.time === 0 ? s.notes.slice(0, s.n).map(noteName) : [];
+      const tie = k < 3 && s?.time === 1;
+      const hits = k === 3 && lane === -2 && s ? DRUM_LANES.filter((_, l) => s.on & (1 << l)).map(([, name]) => name) : [];
+      const on = k === 3 ? lane === -2 ? hits.length > 0 : !!(s?.on & (1 << lane)) : notes.length > 0 || tie;
+      cell.dataset.step = index;
+      cell.disabled = index >= len;
+      cell.classList.toggle("on", on);
+      cell.classList.toggle("unused", index >= len);
+      cell.classList.toggle("bar-start", i % 4 === 0);
+      const stored = k < 3 && s?.n > 0 ? s.notes.slice(0, s.n).map(noteName) : [];
+      const cellTxt = k === 3 ? lane === -2 ? hits.length > 1 ? String(hits.length) : on ? "●" : "" : on ? "●" : "" : tie ? "→" : stored.length ? stored[0] + (stored.length > 1 ? "+" + (stored.length - 1) : "") : "+";
+      if (cell.firstChild.textContent !== cellTxt) cell.firstChild.textContent = cellTxt;
+      if (lane !== -2) cell.setAttribute("aria-pressed", String(on));
+      else cell.setAttribute("aria-controls", "preview-drum-details");
+      const content = k === 3 ? lane === -2 ? hits.join(", ") || t("previewRest") : DRUM_LANES[lane][1] : tie ? t("previewTie") : on ? notes.join(", ") : s?.n > 0 ? s.notes.slice(0, s.n).map(noteName).join(", ") : noteName(previewNotes[k]);
+      const description = `${t(lane === -2 ? "previewShowDrumGrid" : k < 3 && s?.n > 0 ? on ? "previewDeactivate" : "previewReactivate" : on ? "previewRemove" : "previewAdd")} · ${content} · ${t("track")} ${k + 1} · ${t("previewStep")} ${index + 1}`;
+      cell.setAttribute("aria-label", description); cell.title = description + (k < 3 ? " · " + t("previewDoubleClick") : "");
+    }
+  }
+}
+function renderPreviewPlayhead() {
+  if (!previewExpanded || !mock || !dev?.dump) return;
+  if (!previewSeqUi) { renderPreviewSequence(); return; }
+  const st = mock.state, follow = $("preview-follow").checked;
+  for (let k = 0; k < st.tracks.length; k++) {
+    const trUi = previewSeqUi.tracks[k], track = st.tracks[k];
+    const len = Math.max(1, Math.min(64, track.p[29] || 16));
+    const position = previewPlaying ? previewPositions[k] : -1;
+    const posTxt = `${position < 0 ? "–" : position + 1}/${len}`;
+    if (trUi.posEl.textContent !== posTxt) trUi.posEl.textContent = posTxt;
+    const oldPage = previewPages[k];
+    if (follow && position >= 0 && !trUi.group.matches(":hover, :focus-within")) previewPages[k] = Math.floor(position / 16) * 16;
+    const page = previewPages[k] = Math.min(previewPages[k], Math.floor((len - 1) / 16) * 16);
+    if (page !== oldPage) previewTrackPageUI(k, track, len, page);
+    const newCol = position >= page && position < page + 16 ? position - page : -1;
+    if (trUi.curCol !== newCol) {
+      if (trUi.curCol >= 0) for (const cell of trUi.cellsByStep[trUi.curCol]) cell.classList.remove("is-current");
+      if (newCol >= 0) for (const cell of trUi.cellsByStep[newCol]) cell.classList.add("is-current");
+      trUi.curCol = newCol;
+    }
+  }
+}
 function renderPreviewSequence() {
   const visible = previewExpanded && !!mock && !!dev?.dump;
   $("preview-sequence").hidden = !visible;
   if (!visible) return;
   const box = $("preview-sequence-rows"), st = mock.state;
-  if (!box.children.length) {
+  if (!box.children.length || !previewSeqUi) {
     const numbers = el("div", { class: "preview-seq-row preview-seq-numbers" }, el("span"),
       el("div", { class: "preview-seq-steps" }, ...Array.from({ length: 16 }, (_, i) => el("span", { text: i + 1 }))));
-    box.append(numbers);
+    box.replaceChildren(numbers);
+    const tracksUi = [];
+    const indexCells = (trUi, container, lane) => {
+      for (let col = 0; col < container.children.length; col++) {
+        const cell = container.children[col];
+        trUi.cells.push({ cell, col, lane });
+        trUi.cellsByStep[col].push(cell);
+      }
+    };
     for (let k = 0; k < 3; k++) {
       const picker = el("select", { class: "seq-pitch", onchange: () => { previewNotes[k] = +picker.value; renderPreviewSequence(); } },
         ...Array.from({ length: 128 }, (_, n) => el("option", { value: n, text: noteName(n) })));
-      const label = el("div", { class: "preview-seq-label" }, previewTrackButton(k), previewPageTools(k));
-      label.lastChild.prepend(picker);
-      box.append(el("div", { class: "preview-seq-row", "data-seq-track": k, style: `--c:var(--t${k + 1})` }, label, previewSequenceCells(k)));
+      const btn = previewTrackButton(k), tools = previewPageTools(k);
+      tools.prepend(picker);
+      const label = el("div", { class: "preview-seq-label" }, btn, tools);
+      const cellsBox = previewSequenceCells(k);
+      const group = el("div", { class: "preview-seq-row", "data-seq-track": k, style: `--c:var(--t${k + 1})` }, label, cellsBox);
+      box.append(group);
+      const trUi = {
+        group, button: btn, nameEl: btn.querySelector(".seq-name"), posEl: btn.querySelector(".seq-position"),
+        pagesEl: tools.querySelector(".preview-seq-pages"), prevBtn: tools.querySelector(".seq-prev"), nextBtn: tools.querySelector(".seq-next"),
+        picker, cells: [], cellsByStep: Array.from({ length: 16 }, () => []), curCol: -1, patternStamp: "",
+      };
+      indexCells(trUi, cellsBox, -1);
+      tracksUi[k] = trUi;
     }
     const all = el("button", { type: "button", class: "seq-all-drums", onclick: () => { previewAllDrums = !previewAllDrums; renderPreviewSequence(); } });
     const toggle = el("button", { type: "button", class: "seq-drum-toggle", "aria-controls": "preview-drum-details",
       onclick: () => expandPreviewDrums(!previewDrumExpanded) });
-    const details = el("div", { id: "preview-drum-details" },
-      el("div", { class: "preview-seq-drumhead" }, el("p", { class: "preview-seq-legend seq-drum-help" }), all));
+    const drumHelp = el("p", { class: "preview-seq-legend seq-drum-help" });
+    const details = el("div", { id: "preview-drum-details" }, el("div", { class: "preview-seq-drumhead" }, drumHelp, all));
     const summary = previewSequenceCells(3, -2);
-    for (const cell of summary.children) cell.classList.add("seq-drum-brief");
+    const drumBriefs = [...summary.children];
+    for (const cell of drumBriefs) cell.classList.add("seq-drum-brief");
+    const btn3 = previewTrackButton(3), tools3 = previewPageTools(3);
     const drums = el("div", { class: "preview-seq-drums", "data-seq-track": 3, style: "--c:var(--t4)" },
-      el("div", { class: "preview-seq-row" }, el("div", { class: "preview-seq-label" }, previewTrackButton(3), previewPageTools(3), toggle), summary), details);
-    for (let lane = 0; lane < 16; lane++) details.append(el("div", { class: "preview-seq-row", "data-drum-lane": lane },
-      el("span", { class: "preview-seq-lane", text: DRUM_LANES[lane][1] }), previewSequenceCells(3, lane)));
+      el("div", { class: "preview-seq-row" }, el("div", { class: "preview-seq-label" }, btn3, tools3, toggle), summary), details);
+    const trUi3 = {
+      group: drums, button: btn3, nameEl: btn3.querySelector(".seq-name"), posEl: btn3.querySelector(".seq-position"),
+      pagesEl: tools3.querySelector(".preview-seq-pages"), prevBtn: tools3.querySelector(".seq-prev"), nextBtn: tools3.querySelector(".seq-next"),
+      toggle, details, allBtn: all, drumHelp, drumBriefs, drumRows: [],
+      cells: [], cellsByStep: Array.from({ length: 16 }, () => []), curCol: -1, patternStamp: "",
+    };
+    indexCells(trUi3, summary, -2);
+    for (let lane = 0; lane < 16; lane++) {
+      const laneCells = previewSequenceCells(3, lane);
+      const row = el("div", { class: "preview-seq-row", "data-drum-lane": lane }, el("span", { class: "preview-seq-lane", text: DRUM_LANES[lane][1] }), laneCells);
+      details.append(row);
+      trUi3.drumRows.push({ row, lane });
+      indexCells(trUi3, laneCells, lane);
+    }
+    tracksUi[3] = trUi3;
     box.append(drums);
+    previewSeqUi = { tracks: tracksUi, mock };
   }
+  if (previewSeqUi.mock !== mock) { previewSeqUi.mock = mock; previewDataRev++; }
+  const follow = $("preview-follow").checked;
   st.tracks.forEach((track, k) => {
-    const group = box.querySelector(`[data-seq-track="${k}"]`), button = group.querySelector(".preview-seq-track");
+    const trUi = previewSeqUi.tracks[k], group = trUi.group, button = trUi.button;
     const len = Math.max(1, Math.min(64, track.p[29] || 16));
     const position = previewPlaying ? previewPositions[k] : -1;
     // Keep the page still under the pointer or keyboard focus while editing.
-    if ($("preview-follow").checked && position >= 0 && !group.matches(":hover, :focus-within")) previewPages[k] = Math.floor(position / 16) * 16;
+    if (follow && position >= 0 && !group.matches(":hover, :focus-within")) previewPages[k] = Math.floor(position / 16) * 16;
     const page = previewPages[k] = Math.min(previewPages[k], Math.floor((len - 1) / 16) * 16);
     const name = k === 3 ? t("drum") : (dev.names[track.engine] || [])[track.preset] || t("track");
     const muted = !!track.p[40] || !!(st.solo && !(st.solo & (1 << k)));
-    button.querySelector(".seq-name").textContent = name;
-    button.querySelector(".seq-position").textContent = `${position < 0 ? "–" : position + 1}/${len}`;
+    if (trUi.nameEl.textContent !== name) trUi.nameEl.textContent = name;
+    const posTxt = `${position < 0 ? "–" : position + 1}/${len}`;
+    if (trUi.posEl.textContent !== posTxt) trUi.posEl.textContent = posTxt;
     button.setAttribute("aria-pressed", String(st.sel === k));
-    button.setAttribute("aria-label", `${t("track")} ${k + 1}: ${name}${muted ? " · " + t("previewMuted") : ""}`);
-    button.title = button.getAttribute("aria-label");
+    const btnLbl = `${t("track")} ${k + 1}: ${name}${muted ? " · " + t("previewMuted") : ""}`;
+    if (button.title !== btnLbl) { button.setAttribute("aria-label", btnLbl); button.title = btnLbl; }
     group.classList.toggle("is-muted", muted);
-    const tools = group.querySelector(".preview-seq-tools");
-    tools.querySelector(".preview-seq-pages").textContent = `${page + 1}–${Math.min(page + 16, len)}`;
-    tools.querySelector(".preview-seq-pages").hidden = len <= 16;
-    for (const [className, key, disabled] of [["seq-prev", "previewPrevSteps", page === 0], ["seq-next", "previewNextSteps", page + 16 >= len]]) {
-      const b = tools.querySelector("." + className);
-      b.hidden = len <= 16; b.disabled = disabled;
-      b.setAttribute("aria-label", `${t(key)} · ${t("track")} ${k + 1}`); b.title = b.getAttribute("aria-label");
-    }
     if (k < 3) {
-      const picker = group.querySelector(".seq-pitch");
+      const picker = trUi.picker;
       picker.value = String(previewNotes[k]);
-      picker.setAttribute("aria-label", `${t("previewNewNote")} · ${t("track")} ${k + 1}`); picker.title = picker.getAttribute("aria-label");
+      const pLbl = `${t("previewNewNote")} · ${t("track")} ${k + 1}`;
+      if (picker.title !== pLbl) { picker.setAttribute("aria-label", pLbl); picker.title = pLbl; }
     } else {
-      const toggle = group.querySelector(".seq-drum-toggle");
-      toggle.textContent = (previewDrumExpanded ? "▾ " : "▸ ") + t(previewDrumExpanded ? "previewHideDrumGrid" : "previewShowDrumGrid");
-      toggle.setAttribute("aria-expanded", String(previewDrumExpanded));
-      group.querySelector("#preview-drum-details").hidden = !previewDrumExpanded;
-      for (const cell of group.querySelectorAll(".seq-drum-brief")) cell.setAttribute("aria-expanded", String(previewDrumExpanded));
-      const all = group.querySelector(".seq-all-drums");
-      all.textContent = t(previewAllDrums ? "previewFewerDrums" : "previewAllDrums");
-      all.setAttribute("aria-expanded", String(previewAllDrums));
-      group.querySelector(".seq-drum-help").textContent = t("previewDrumHint");
-      const active = track.dstep.slice(0, len).reduce((mask, d) => mask | d.on, 0);
-      for (const row of group.querySelectorAll("[data-drum-lane]")) {
-        const lane = +row.dataset.drumLane;
-        row.hidden = !(previewAllDrums || [0, 2, 3, 4, 5].includes(lane) || (active & (1 << lane)));
+      trUi.toggle.textContent = (previewDrumExpanded ? "▾ " : "▸ ") + t(previewDrumExpanded ? "previewHideDrumGrid" : "previewShowDrumGrid");
+      trUi.toggle.setAttribute("aria-expanded", String(previewDrumExpanded));
+      trUi.details.hidden = !previewDrumExpanded;
+      for (const cell of trUi.drumBriefs) cell.setAttribute("aria-expanded", String(previewDrumExpanded));
+      trUi.allBtn.textContent = t(previewAllDrums ? "previewFewerDrums" : "previewAllDrums");
+      trUi.allBtn.setAttribute("aria-expanded", String(previewAllDrums));
+      trUi.drumHelp.textContent = t("previewDrumHint");
+      let active = 0;
+      for (let i = 0; i < len; i++) active |= track.dstep[i].on;
+      for (const { row, lane } of trUi.drumRows) {
+        row.hidden = !(previewAllDrums || lane === 0 || (lane >= 2 && lane <= 5) || (active & (1 << lane)));
       }
     }
-    const source = (k === 3 ? track.dstep : track.step).slice(page, page + 16);
-    const stamp = JSON.stringify([source, len, page, lang, previewNotes[k]]);
-    if (group.dataset.pattern !== stamp) {
-      group.dataset.pattern = stamp;
-      for (const cell of group.querySelectorAll(".preview-seq-cell")) {
-        const i = Array.prototype.indexOf.call(cell.parentNode.children, cell), index = page + i, s = source[i], lane = +cell.dataset.lane;
-        const notes = k < 3 && s && s.time === 0 ? s.notes.slice(0, s.n).map(noteName) : [];
-        const tie = k < 3 && s?.time === 1;
-        const hits = k === 3 && lane === -2 && s ? DRUM_LANES.filter((_, l) => s.on & (1 << l)).map(([, name]) => name) : [];
-        const on = k === 3 ? lane === -2 ? hits.length > 0 : !!(s?.on & (1 << lane)) : notes.length > 0 || tie;
-        cell.dataset.step = index;
-        cell.disabled = index >= len;
-        cell.classList.toggle("on", on);
-        cell.classList.toggle("unused", index >= len);
-        cell.classList.toggle("bar-start", i % 4 === 0);
-        const stored = k < 3 && s?.n > 0 ? s.notes.slice(0, s.n).map(noteName) : [];
-        cell.firstChild.textContent = k === 3 ? lane === -2 ? hits.length > 1 ? String(hits.length) : on ? "●" : "" : on ? "●" : "" : tie ? "→" : stored.length ? stored[0] + (stored.length > 1 ? "+" + (stored.length - 1) : "") : "+";
-        if (lane !== -2) cell.setAttribute("aria-pressed", String(on));
-        else cell.setAttribute("aria-controls", "preview-drum-details");
-        const content = k === 3 ? lane === -2 ? hits.join(", ") || t("previewRest") : DRUM_LANES[lane][1] : tie ? t("previewTie") : on ? notes.join(", ") : s?.n > 0 ? s.notes.slice(0, s.n).map(noteName).join(", ") : noteName(previewNotes[k]);
-        const description = `${t(lane === -2 ? "previewShowDrumGrid" : k < 3 && s?.n > 0 ? on ? "previewDeactivate" : "previewReactivate" : on ? "previewRemove" : "previewAdd")} · ${content} · ${t("track")} ${k + 1} · ${t("previewStep")} ${index + 1}`;
-        cell.setAttribute("aria-label", description); cell.title = description + (k < 3 ? " · " + t("previewDoubleClick") : "");
-      }
+    previewTrackPageUI(k, track, len, page);
+    const newCol = position >= page && position < page + 16 ? position - page : -1;
+    if (trUi.curCol !== newCol) {
+      if (trUi.curCol >= 0) for (const cell of trUi.cellsByStep[trUi.curCol]) cell.classList.remove("is-current");
+      if (newCol >= 0) for (const cell of trUi.cellsByStep[newCol]) cell.classList.add("is-current");
+      trUi.curCol = newCol;
     }
-    for (const cell of group.querySelectorAll(".preview-seq-cell")) cell.classList.toggle("is-current", +cell.dataset.step === position);
   });
 }
 $("preview-follow").addEventListener("change", renderPreviewSequence);
@@ -5743,6 +5889,11 @@ function previewError(error) {
   console.error(error);
 }
 function previewChanged(cmd, args) {
+  /* Live polls share opcodes with edits. Reads leave the audio snapshot unchanged. */
+  if ((cmd === CMD.LIVE && args[0] === LIVE.STATE) || (cmd === CMD.TRACK && !args.length) ||
+      (cmd === CMD.TRACK_STEP && args.length < 10) || (cmd === CMD.DRUM_STEP && args.length < 14) ||
+      ((cmd === CMD.TRACK_PARAM || cmd === CMD.TRACK_MIX) && args.length < 4)) return;
+  previewDataRev++;
   renderPreviewSummary();
   renderPreviewSequence();
   if (!localAudio?.node) return;
@@ -5759,8 +5910,8 @@ async function startPreview() {
       if (!localAudio) {
         const { LocalPreview } = await import("./preview.js");
         localAudio = new LocalPreview((samples) => previewSnapshot(mock.state, samples), previewError,
-          (peak) => { $("preview-meter").value = peak * localAudio.volume; },
-          ({ positions }) => { previewPositions = positions; renderPreviewSummary(); renderPreviewSequence(); });
+          (peak) => { if (previewExpanded) $("preview-meter").value = peak * localAudio.volume; },
+          ({ positions }) => { previewPositions = positions; renderPreviewSummary(); renderPreviewPlayhead(); });
       }
       await localAudio.start();
       localAudio.setVolume(Number($("preview-volume").value) / 100);
@@ -6125,12 +6276,14 @@ async function loadSteps() {
 const hasLocks = () => !!dev && !!dev.info && dev.info.proto >= 7;
 const hasFill = () => !!dev && !!dev.info && dev.info.proto >= 8;
 async function loadLocks() {
-  const d = dev;
+  const d = dev, track = d.sel;
   if (!hasLocks()) { d.micro = null; d.locks = null; d.fill = null; return; }
-  const m = parse[CMD.MICRO_GET](await rq(req.microGet(d.sel), { key: "micro" }));
-  const l = parse[CMD.LOCK_GET](await rq(req.lockGet(d.sel), { key: "locks" }));
-  const f = hasFill() ? parse[CMD.FILL_GET](await rq(req.fillGet(d.sel), { key: "fill" })) : null;
-  if (d !== dev) return;
+  const m = parse[CMD.MICRO_GET](await rq(req.microGet(track), { key: "micro:" + track }));
+  if (d !== dev || d.sel !== track) return;
+  const l = parse[CMD.LOCK_GET](await rq(req.lockGet(track), { key: "locks:" + track }));
+  if (d !== dev || d.sel !== track) return;
+  const f = hasFill() ? parse[CMD.FILL_GET](await rq(req.fillGet(track), { key: "fill:" + track })) : null;
+  if (d !== dev || d.sel !== track) return;
   d.micro = m.micro;
   d.locks = l.locks;
   d.fill = f ? f.fill : null;
@@ -6458,10 +6611,13 @@ const ctlScopeId = (k) => { const c = ctl.get(k); return [c.scope, c.id]; };
 function showValue(k, v, force) {
   const c = ctl.get(k);
   if (!c || v == null) return;
+  const sv = String(v), canSet = force || !touched(k);
+  if (!force && c.lastVal === v && (!canSet || c.input.value === sv)) return;
+  c.lastVal = v;
   const [txt, unit] = fmtValue(c.desc, v);
   c.out.replaceChildren(String(txt), ...(unit ? [el("small", { text: unit })] : []));
   c.out.classList.toggle("long", String(txt).length + (unit ? Math.ceil(unit.length / 2) : 0) > 6);
-  if (force || !touched(k)) c.input.value = String(v);
+  if (canSet) c.input.value = sv;
   if (c.input.type === "range") {                    /* the bar: from the left, or from 0 for a value either side of it */
     const d = c.desc, pc = (x) => (d.max > d.min ? ((x - d.min) / (d.max - d.min)) * 100 : 0);
     const p = pc(+c.input.value), z = d.min < 0 && d.max > 0 ? pc(0) : 0;
@@ -6660,17 +6816,28 @@ function renderGrid() {
   if (!dev || !dev.steps.length) { box.replaceChildren(); return; }
   const len = stepLen();
   if (box.children.length !== len) {
-    box.replaceChildren(...Array.from({ length: len }, (_, i) => el("button", { type: "button", "data-i": i, onclick: () => focusStep(i) })));
+    box.replaceChildren(...Array.from({ length: len }, (_, i) => {
+      const n = el("span", { class: "n" }), x = el("span", { class: "x" });
+      const b = el("button", { type: "button", "data-i": i, onclick: () => focusStep(i) }, n, x);
+      b._n = n; b._x = x;
+      return b;
+    }));
   }
+  const hasMicro = !!dev.micro, hl = hasLocks();
+  const lockSteps = hasMicro && dev.locks && dev.locks.length ? new Set(dev.locks.map((l) => l.step)) : null;
   for (const b of box.children) {
     const i = +b.dataset.i, s = dev.steps[i];
     const on = !!s && s.n > 0 && s.time === 0, tie = !!s && s.time === 1;
     const txt = on ? stepNotes(s) : tie ? "—" : "";
     const marks = s && on ? (s.flags & 1 ? " >" : "") + (s.flags & 2 ? " ~" : "") : "";
-    const lk = stepLocked(i), fc = stepFill(i);
-    b.className = [on && "on", tie && "tie", on && s.flags & 1 && "acc", i % 4 === 0 && "beat", lk && "lk", fc && "fc" + fc, i === selStep && hasLocks() && "sel"].filter(Boolean).join(" ");
-    b.title = `${i + 1}: ${on ? txt : tie ? "TIE" : "REST"}${marks}${fc ? " (" + FC.NAMES[fc] + ")" : ""}`;
-    b.replaceChildren(el("span", { class: "n", text: String(i + 1) + marks }), el("span", { class: "x", text: txt }));
+    const lk = hasMicro && (dev.micro[i] !== 0 || (!!lockSteps && lockSteps.has(i))), fc = stepFill(i);
+    const cls = [on && "on", tie && "tie", on && s.flags & 1 && "acc", i % 4 === 0 && "beat", lk && "lk", fc && "fc" + fc, i === selStep && hl && "sel"].filter(Boolean).join(" ");
+    if (b.className !== cls) b.className = cls;
+    const title = `${i + 1}: ${on ? txt : tie ? "TIE" : "REST"}${marks}${fc ? " (" + FC.NAMES[fc] + ")" : ""}`;
+    if (b.title !== title) b.title = title;
+    const nt = String(i + 1) + marks;
+    if (b._n.textContent !== nt) b._n.textContent = nt;
+    if (b._x.textContent !== txt) b._x.textContent = txt;
   }
   if (!$("roll").hidden) renderRoll();
 }
@@ -6766,7 +6933,8 @@ function renderRoll() {
   const avail = Math.max(320, cv.parentElement.clientWidth || 800);
   const cw = Math.max(12, Math.floor((avail - ROLL_LAB) / len));
   const W = ROLL_LAB + cw * len, H = rows * ROLL_ROW, dpr = window.devicePixelRatio || 1;
-  cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px";
+  const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
+  if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; cv.style.width = W + "px"; cv.style.height = H + "px"; }
   const g = cv.getContext("2d"), C = rollColors();
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   RV.geo = { lo, hi, cw, len };
@@ -6807,8 +6975,14 @@ function rollAt(e) {
 function rollNoteAt(h) {                                 /* the chord (and its note) under the pointer */
   const own = ROLL.owner(dev.steps, h.i);
   if (own < 0) return null;
-  const c = ROLL.chords(dev.steps, stepLen()).find((x) => x.at === own);
-  return c && c.notes.includes(h.p) ? c : null;
+  const s = dev.steps[own];
+  let has = false;
+  for (let k = 0; k < s.n; k++) if (s.notes[k] === h.p) { has = true; break; }
+  if (!has) return null;
+  const len = stepLen();
+  let dur = 1;
+  while (own + dur < len && dev.steps[own + dur] && dev.steps[own + dur].time === 1) dur++;
+  return { at: own, dur, notes: s.notes.slice(0, s.n), vel: s.vel, flags: s.flags };
 }
 let rollWriting = false;
 async function rollApply(ch) {
@@ -7214,7 +7388,8 @@ function dsSet(key, v, done) {
   o[key] = v;
   DS.kit.sounds[DS.lane] = DSYN.encode(o);
   const n = DSYN.decode(DS.kit.sounds[DS.lane]);
-  for (const k of dsCtl.keys()) dsShowValue(k, n[k], n);
+  dsShowValue(key, n[key], n);
+  if (key === "fine") dsShowValue("pitch", n.pitch, n);
   DS.pend.add(DS.lane);
   dsDirty(true);
   clearTimeout(DS.timer);
@@ -7249,6 +7424,17 @@ async function dsLoad(k = DS.k) {
   DS.src = f.rc ? null : { sounds: f.sounds };
   renderDs();
 }
+function renderDsCrush() {
+  if (!DS.kit) return;
+  $("dsbits").value = String(DS.kit.crush & 15);
+  $("dssh").value = String((DS.kit.crush >> 4) + 1);
+  $("dsbitsv").textContent = (DS.kit.crush & 15) ? `-${DS.kit.crush & 15} bits` : t("dsOff");
+  $("dsshv").textContent = (DS.kit.crush >> 4) ? `1/${(DS.kit.crush >> 4) + 1}` : t("dsOff");
+  for (const id of ["dsbits", "dssh"]) {
+    const i = $(id), p = ((+i.value - +i.min) / (+i.max - +i.min)) * 100;
+    i.style.setProperty("--a", "0%"); i.style.setProperty("--p", p.toFixed(1) + "%");
+  }
+}
 function renderDs() {
   const box = $("dsbody");
   $("dsold").hidden = dsOk();
@@ -7259,14 +7445,7 @@ function renderDs() {
   const from = $("dsfrom"), keep = from.value;
   from.replaceChildren(...DS.list.names.map((n, i) => el("option", { value: i, text: n })));
   from.value = keep !== "" ? keep : String(DS.kit.src);
-  $("dsbits").value = String(DS.kit.crush & 15);
-  $("dssh").value = String((DS.kit.crush >> 4) + 1);
-  $("dsbitsv").textContent = (DS.kit.crush & 15) ? `-${DS.kit.crush & 15} bits` : t("dsOff");
-  $("dsshv").textContent = (DS.kit.crush >> 4) ? `1/${(DS.kit.crush >> 4) + 1}` : t("dsOff");
-  for (const id of ["dsbits", "dssh"]) {
-    const i = $(id), p = ((+i.value - +i.min) / (+i.max - +i.min)) * 100;
-    i.style.setProperty("--a", "0%"); i.style.setProperty("--p", p.toFixed(1) + "%");
-  }
+  renderDsCrush();
   $("dslanes").replaceChildren(...DSYN.LANES_N.map((n, l) => el("button", { type: "button", "data-l": l,
     "aria-pressed": l === DS.lane ? "true" : "false", onclick: () => { DS.lane = l; renderDsSound(); dsLaneMarks(); op(() => dsPlay(l)); } }, n)));
   renderDsSound();
@@ -7297,7 +7476,7 @@ $("dsname").addEventListener("change", (e) => {
 for (const id of ["dsbits", "dssh"]) $(id).addEventListener("input", () => {
   if (!DS.kit) return;
   DS.kit.crush = (+$("dsbits").value & 15) | ((+$("dssh").value - 1) & 15) << 4;
-  renderDs();
+  renderDsCrush();
   dsDirty(true);
   clearTimeout(DS.timer);
   DS.timer = setTimeout(() => op(dsHead), 80);
@@ -7519,33 +7698,33 @@ function addLock(i) {                                    /* a new lock at the tr
   writeLock(i, id, dev.dump.p[id]);
 }
 async function writeMicro(i, m) {
-  const d = dev;
+  const d = dev, track = d.sel;
   stepEdit.set(i, performance.now());
   try {
-    const r = parse[CMD.MICRO_SET](await rq(req.microSet(d.sel, i, m), { key: "micro:" + i }));
-    if (d !== dev || !d.micro) return;
+    const r = parse[CMD.MICRO_SET](await rq(req.microSet(track, i, m), { key: `micro:${track}:${i}` }));
+    if (d !== dev || d.sel !== track || !d.micro) return;
     d.micro[i] = r.micro;
     renderStepDetail();
     renderGrid();
   } catch (err) { report(err); }
 }
 async function writeFill(i, c) {                         /* v8: the step's fill condition */
-  const d = dev;
+  const d = dev, track = d.sel;
   stepEdit.set(i, performance.now());
   try {
-    const r = parse[CMD.FILL_SET](await rq(req.fillSet(d.sel, i, c), { key: "fill:" + i }));
-    if (d !== dev || !d.fill) return;
+    const r = parse[CMD.FILL_SET](await rq(req.fillSet(track, i, c), { key: `fill:${track}:${i}` }));
+    if (d !== dev || d.sel !== track || !d.fill) return;
     fillSet(d.fill, i, r.cond);
     renderStepDetail();
     renderGrid();
   } catch (err) { report(err); }
 }
 async function writeLock(i, param, v) {
-  const d = dev;
+  const d = dev, track = d.sel;
   stepEdit.set(i, performance.now());
   try {
-    const r = parse[CMD.LOCK_SET](await rq(req.lockSet(d.sel, i, param, v), { key: `lock:${i}:${param}` }));
-    if (d !== dev || !d.locks) return;
+    const r = parse[CMD.LOCK_SET](await rq(req.lockSet(track, i, param, v), { key: `lock:${track}:${i}:${param}` }));
+    if (d !== dev || d.sel !== track || !d.locks) return;
     if (r.rc) sayK(r.rc === 3 ? "lockFull" : "lockRefused");
     const k = d.locks.findIndex((l) => l.step === i && l.param === param);
     if (r.has && k < 0) d.locks.push({ step: i, param, value: r.value });
@@ -7592,12 +7771,29 @@ function renderDrumBar() {
   if (names && document.activeElement !== kit) kit.value = String(dev.dump.p[pe0]);
   for (const b of box.querySelectorAll("button[data-k]")) b.setAttribute("aria-pressed", paint[b.dataset.k] === +b.dataset.v ? "true" : "false");
 }
+let drumCols = [];
+function updateDrumStep(i) {
+  const col = drumCols[i];
+  if (!col) return;
+  const d = dev.dsteps[i];
+  for (let l = 0; l < col.length; l++) {
+    const b = col[l];
+    const on = !!d && ((d.on >> l) & 1) === 1;
+    b.classList.toggle("on", on);
+    for (let k = 1; k < 4; k++) b.classList.toggle("l" + k, on && d.lvl[l] === k);
+    const txt = on && d.rat[l] ? String(d.rat[l] + 1) : "";
+    if (b.textContent !== txt) b.textContent = txt;
+    const title = `${i + 1} ${DRUM_LANES[l][1]}${on ? ` ${LV_NAMES[d.lvl[l]]} x${d.rat[l] + 1}` : ""}`;
+    if (b.title !== title) b.title = title;
+  }
+}
 function renderDrums() {
   renderDrumBar();
   const box = $("drumgrid"), len = stepLen();
   const shape = `${len}:${lang}:${hasFill() ? 1 : 0}`;
   if (box.dataset.shape !== shape) {
     box.dataset.shape = shape;
+    drumCols = Array.from({ length: len }, () => new Array(16));
     const cols = Math.min(16, len);
     box.style.gridTemplateColumns = `auto repeat(${cols}, minmax(16px, 1fr))`;
     const kids = [];
@@ -7609,21 +7805,16 @@ function renderDrums() {
         kids.push(el("span", { class: "ln", text: DRUM_LANES[l][1] }));
         for (let i = b0; i < b0 + cols; i++) {
           if (i >= len) { kids.push(el("span")); continue; }
-          kids.push(el("button", { type: "button", "data-i": i, "data-l": l, class: i % 4 === 0 ? "beat" : null,
-            onclick: (e) => drumClick(i, l, e.shiftKey) }));
+          const b = el("button", { type: "button", "data-i": i, "data-l": l, class: i % 4 === 0 ? "beat" : null,
+            onclick: (e) => drumClick(i, l, e.shiftKey) });
+          drumCols[i][l] = b;
+          kids.push(b);
         }
       }
     }
     box.replaceChildren(...kids);
   }
-  for (const b of box.querySelectorAll("button[data-i]")) {
-    const i = +b.dataset.i, l = +b.dataset.l, d = dev.dsteps[i];
-    const on = !!d && ((d.on >> l) & 1) === 1;
-    b.classList.toggle("on", on);
-    for (let k = 1; k < 4; k++) b.classList.toggle("l" + k, on && d.lvl[l] === k);
-    b.textContent = on && d.rat[l] ? String(d.rat[l] + 1) : "";
-    b.title = `${i + 1} ${DRUM_LANES[l][1]}${on ? ` ${LV_NAMES[d.lvl[l]]} x${d.rat[l] + 1}` : ""}`;
-  }
+  for (let i = 0; i < drumCols.length; i++) updateDrumStep(i);
 }
 function drumClick(i, l, shift) {
   if (!dev || !dev.dsteps[i]) return;
@@ -7636,7 +7827,7 @@ function drumClick(i, l, shift) {
   dev.dsteps[i] = d;
   dev.steps[i] = drumAsStep(d);
   stepEdit.set(i, performance.now());
-  renderDrums();
+  updateDrumStep(i);
   writeDrum(i);
 }
 async function writeDrum(i) {
@@ -7646,7 +7837,7 @@ async function writeDrum(i) {
     if (d !== dev || d.link.hasQueued("dstep:" + i) || r.index !== i) return;
     d.dsteps[i] = r;                                 /* what the device has now */
     d.steps[i] = drumAsStep(r);
-    renderDrums();
+    updateDrumStep(i);
   } catch (err) { report(err); }
 }
 $("reloadsteps").addEventListener("click", async () => {
@@ -7742,7 +7933,9 @@ function holdToPlay(b, start) {
 }
 /* LOOP+TAIL: the file's wave, its loop lit */
 function drawLoopWave(cv, f) {
-  const w = cv.width = Math.max(120, cv.clientWidth || 600), h = cv.height = 48, g = cv.getContext("2d");
+  const w = Math.max(120, cv.clientWidth || 600), h = 48;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const g = cv.getContext("2d");
   const cs = getComputedStyle(cv), s = f.s, n = s.length, [ls, le] = LOOP.range(f);
   const col = cs.getPropertyValue("--c").trim(), dim = getComputedStyle(document.documentElement).getPropertyValue("--s3").trim();
   g.clearRect(0, 0, w, h);
@@ -8046,7 +8239,9 @@ function kitPlayPad(l) {
   if (pad) { pad.box.classList.add("playing"); kitSrc.onended = () => pad.box.classList.remove("playing"); }
 }
 function kitDrawWave(cv, p) {
-  const w = cv.width = Math.max(60, cv.clientWidth || 200), h = cv.height = 48, g = cv.getContext("2d");
+  const w = Math.max(60, cv.clientWidth || 200), h = 48;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const g = cv.getContext("2d");
   g.clearRect(0, 0, w, h);
   const s = p.s, n = s.length, keep = kitLen(p) * (p.tune ? Math.pow(2, p.tune / 12) : 1);
   const col = getComputedStyle(cv).getPropertyValue("--c") || "#ff621a";
@@ -8100,8 +8295,8 @@ function renderKits() {
           if (!p) return;
           p[key] = key === "len" ? Math.round(+inp.value / 1000 * SMP.RATE) : +inp.value;
           if (key === "len" && +inp.value >= +inp.max) p.len = 0;
-          kitPadUpdate(l);
-          kitMeter();
+          kitPadUpdate(l, key === "gain");
+          if (key !== "gain") kitMeter();
         });
         inp.addEventListener("change", () => kitPlayPad(l));
         pu[key] = { inp, val, fmt };
@@ -8158,7 +8353,7 @@ function renderKits() {
   for (let l = 0; l < 16; l++) kitPadUpdate(l);
   kitMeter();
 }
-function kitPadUpdate(l) {
+function kitPadUpdate(l, skipWave = false) {
   const pu = kitUi && kitUi.pads[l], p = kitDraft.pads[l];
   if (!pu) return;
   pu.empty.hidden = !!p;
@@ -8175,7 +8370,7 @@ function kitPadUpdate(l) {
   pu.gain.val.textContent = p.gain + " dB";
   pu.len.val.textContent = (kitLen(p) / SMP.RATE).toFixed(2) + " s";
   for (const k of ["tune", "gain", "len"]) barFill(pu[k].inp);
-  kitDrawWave(pu.cv, p);
+  if (!skipWave) kitDrawWave(pu.cv, p);
 }
 function kitMeter() {
   const u = kitUi;
@@ -8187,7 +8382,7 @@ function kitMeter() {
   u.meterBox.classList.toggle("over", over);
   u.meterTxt.textContent = (over ? t("kitOver") + " \u00b7 " : "") + t("kitUsed").replace("{s}", secs.toFixed(1)).replace("{t}", (cap * 2 / SMP.RATE).toFixed(1));
   u.fit.disabled = !over;
-  kitButtons();
+  kitButtons(over);
 }
 /* a slider's bar (--a .. --p): from its left end, or from 0 when its range has both signs */
 function barFill(i) {
@@ -8197,11 +8392,11 @@ function barFill(i) {
 }
 /* KIT's value for USRn on the drum track (its names come with the drum track's DESC: -1 while not known) */
 const kitIndexOf = (d) => (dev && dev.kitNames ? dev.kitNames.indexOf(kitDest(d)) : -1);
-function kitButtons() {
+function kitButtons(over) {
   const u = kitUi;
   if (!u) return;
   const ok = !!dev && !!dev.smp, any = kitDraft.pads.some(Boolean), pair = kitDraft.slot === KIT_PAIR;
-  const over = pair ? !kitSplit(kitDraft.pads, kitRoom()) : kitBytes(kitDraft.pads) > kitRoom();
+  if (over === undefined) over = pair ? !kitSplit(kitDraft.pads, kitRoom()) : kitBytes(kitDraft.pads) > kitRoom();
   setLabel(u.send, t("kitSend").replace("{x}", kitDest()));
   u.send.disabled = !ok || smpBusy || !any || over || !kitDraft.name || (!kitHas4() && kitDraft.slot >= 3);
   const sl = kitSlots().map((k) => ok && dev.smp.slots[k]);
@@ -8485,11 +8680,13 @@ function chopAudition(i) {
 }
 
 /* ---- drawing (the page's own two colours) */
+let chopWaveCache = null;
 function chopDraw() {
   const u = CH.ui;
   if (!u) return;
   const cv = u.cv, dpr = window.devicePixelRatio || 1, W = Math.max(200, cv.clientWidth), Hh = 150;
-  if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(Hh * dpr); }
+  const pw = Math.round(W * dpr), ph = Math.round(Hh * dpr);
+  if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
   const g = cv.getContext("2d"), cs = getComputedStyle(document.documentElement);
   const FG = cs.getPropertyValue("--fg").trim(), DIM = cs.getPropertyValue("--dim").trim(), LINE = cs.getPropertyValue("--line").trim();
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -8497,10 +8694,12 @@ function chopDraw() {
   const PIX = '16px "SLOOP Terminus", monospace', TRK = cs.getPropertyValue("--t1").trim() || FG;
   if (!CH.x) { g.fillStyle = DIM; g.font = PIX; g.fillText(t("chopDrop"), 12, Hh / 2 + 4); return; }
   const x = CH.x, v0 = CH.v0, span = CH.v1 - CH.v0, X = (p) => (p - v0) / span * W, mid = Hh / 2 + 6;
-  const U = chopUsed(), { all: chops, use } = U;
+  const U = chopUsed(), { all: chops, use } = U, useSet = new Set(use);
   const hatch = (a, b) => {                          /* what the slot does not get */
     g.save(); g.beginPath(); g.rect(a, 12, b - a, Hh - 12); g.clip(); g.strokeStyle = LINE;
-    for (let q = Math.floor(a / 8) * 8 - 8; q < b; q += 8) { g.beginPath(); g.moveTo(q, Hh); g.lineTo(q + 8, 12); g.stroke(); }
+    g.beginPath();
+    for (let q = Math.floor(a / 8) * 8 - 8; q < b; q += 8) { g.moveTo(q, Hh); g.lineTo(q + 8, 12); }
+    g.stroke();
     g.restore();
   };
   if (chops.length && chops[0].start > 0) hatch(X(0), X(chops[0].start));
@@ -8508,15 +8707,24 @@ function chopDraw() {
     const a = X(c.start), b = X(c.end), f = X(c.full);
     if (f < 0 || a > W) return;
     if (i === CH.sel) { g.fillStyle = LINE; g.fillRect(a, 12, b - a, Hh - 12); }
-    if (!use.includes(c)) hatch(a, f); else if (c.end < c.full) hatch(b, f);
+    if (!useSet.has(c)) hatch(a, f); else if (c.end < c.full) hatch(b, f);
   });
-  g.fillStyle = TRK;
-  for (let px = 0; px < W; px++) {                   /* the wave: min / max per pixel */
-    const a = Math.floor(v0 + px / W * span), b = Math.min(x.length, Math.max(a + 1, Math.floor(v0 + (px + 1) / W * span)));
-    let lo = 0, hi = 0;
-    for (let i = a; i < b; i += Math.max(1, (b - a) >> 6)) { if (x[i] < lo) lo = x[i]; if (x[i] > hi) hi = x[i]; }
-    g.fillRect(px, mid - hi * (Hh / 2 - 8), 1, Math.max(1, (hi - lo) * (Hh / 2 - 8)));
+  if (!chopWaveCache || chopWaveCache.x !== x || chopWaveCache.v0 !== v0 || chopWaveCache.v1 !== CH.v1 || chopWaveCache.W !== W || chopWaveCache.dpr !== dpr || chopWaveCache.col !== TRK) {
+    const oc = chopWaveCache ? chopWaveCache.cv : document.createElement("canvas");
+    if (oc.width !== pw || oc.height !== ph) { oc.width = pw; oc.height = ph; }
+    const og = oc.getContext("2d");
+    og.setTransform(dpr, 0, 0, dpr, 0, 0);
+    og.clearRect(0, 0, W, Hh);
+    og.fillStyle = TRK;
+    for (let px = 0; px < W; px++) {                 /* the wave: min / max per pixel */
+      const a = Math.floor(v0 + px / W * span), b = Math.min(x.length, Math.max(a + 1, Math.floor(v0 + (px + 1) / W * span)));
+      let lo = 0, hi = 0;
+      for (let i = a; i < b; i += Math.max(1, (b - a) >> 6)) { if (x[i] < lo) lo = x[i]; if (x[i] > hi) hi = x[i]; }
+      og.fillRect(px, mid - hi * (Hh / 2 - 8), 1, Math.max(1, (hi - lo) * (Hh / 2 - 8)));
+    }
+    chopWaveCache = { cv: oc, x, v0, v1: CH.v1, W, dpr, col: TRK };
   }
+  g.drawImage(chopWaveCache.cv, 0, 0, W, Hh);
   g.font = PIX;
   CH.marks.forEach((m, i) => {                       /* the markers, numbered; the chop's key above */
     const px = X(m);
@@ -8683,7 +8891,7 @@ function chopUI() {
   box.addEventListener("dragover", (e) => { e.preventDefault(); box.classList.add("over"); });
   box.addEventListener("dragleave", () => box.classList.remove("over"));
   box.addEventListener("drop", (e) => { e.preventDefault(); box.classList.remove("over"); if (e.dataTransfer.files[0]) chopLoad(e.dataTransfer.files[0]); });
-  window.addEventListener("resize", () => chopDraw());
+  window.addEventListener("resize", () => { if (tab === "samples" && CH.x) chopDraw(); });
   chopRender();
 }
 
@@ -9001,11 +9209,11 @@ async function refreshStep(i) {
   if (hasLocks()) refreshLocks();
   try {
     if (drumGrid() && d.dstepsOk) {
-      const r = parse[CMD.DRUM_STEP](await rq(req.drumStep(i), { key: "dstep:" + i }));
+      const r = parse[CMD.DRUM_STEP](await rq(req.drumStep(i), { key: "dstep:get:" + i }));
       if (d !== dev || r.index !== i || !drumGrid()) return;
       d.dsteps[i] = r;
       d.steps[i] = drumAsStep(r);
-      renderDrums();
+      if (drumCols[i]) updateDrumStep(i); else renderDrums();
       return;
     }
     const s = parse[CMD.STEP_GET](await rq(req.stepGet(i), { key: "step:" + i }));
@@ -9086,7 +9294,7 @@ setInterval(async () => {
         const r = await getDrumStep(stepRR), o = d.dsteps[stepRR];
         d.dsteps[stepRR] = r;
         d.steps[stepRR] = drumAsStep(r);
-        if (JSON.stringify(o) !== JSON.stringify(r)) renderDrums();
+        if (JSON.stringify(o) !== JSON.stringify(r)) { if (drumCols[stepRR]) updateDrumStep(stepRR); else renderDrums(); }
         continue;
       }
       const s = await getStep(stepRR);
@@ -9269,6 +9477,25 @@ function fillSelect(sel, opts) {
   sel.replaceChildren(...opts.map(([val, txt]) => el("option", { value: val, text: txt })));
   if (opts.some(([val]) => val === v)) sel.value = v;
 }
+function updateLibActions() {
+  const sel = lib.find((p) => p.id === libSel);
+  for (const id of ["libren", "libtags", "libdup", "libdel", "libexp1"]) $(id).disabled = !sel;
+  $("libaud").disabled = !sel || !dev || libBusy;
+  $("libput").disabled = !sel || !dev || !dev.bank || bankSel == null || libBusy;
+  $("libsave").disabled = !dev || libBusy;
+  $("libexport").disabled = !lib.length;
+}
+function selectLibRow(id) {
+  if (libSel === id) return;
+  const box = $("liblist"), prev = box.querySelector("tr.sel");
+  if (prev) prev.classList.remove("sel");
+  libSel = id;
+  if (id != null) {
+    const next = box.querySelector(`tr[data-id="${CSS.escape(id)}"]`);
+    if (next) next.classList.add("sel");
+  }
+  updateLibActions();
+}
 function renderLib() {
   const engs = [...new Set([...(dev && dev.info ? dev.info.engines : libMeta.engines || []), ...lib.map((p) => p.engineName).filter(Boolean)])];
   fillSelect($("libeng"), [["", t("allEngines")], ...engs.map((e) => [e, e])]);
@@ -9280,6 +9507,7 @@ function renderLib() {
   const box = $("liblist");
   if (!lib.length) box.replaceChildren(el("div", { class: "none", text: t("libEmpty") }));
   else {
+    const dateFmt = new Intl.DateTimeFormat(lang);
     const tb = el("table", {}, el("colgroup", {}, el("col"), el("col", { class: "e" }), el("col"), el("col", { class: "d" })),
       el("tr", {}, el("th", { text: t("name") }), el("th", { text: t("engine") }), el("th", { text: t("tagsCol") }), el("th", { text: t("date") })));
     for (const p of v) {
@@ -9287,8 +9515,8 @@ function renderLib() {
         el("td", {}, p.pattern ? icon("note_eight") : "", p.name),
         el("td", { text: p.engineName || String(p.engine) }),
         el("td", { text: p.tags.join(", ") }),
-        el("td", { text: new Date(p.modified).toLocaleDateString(lang) }));
-      tr.addEventListener("click", () => { libSel = p.id; renderLib(); });
+        el("td", { text: dateFmt.format(new Date(p.modified)) }));
+      tr.addEventListener("click", () => selectLibRow(p.id));
       tr.addEventListener("dblclick", () => libAudition(p.id));
       tr.addEventListener("dragstart", (e) => { libSel = p.id; e.dataTransfer.setData("text/x-felucca-lib", p.id); e.dataTransfer.effectAllowed = "copy"; });
       tb.append(tr);
@@ -9296,15 +9524,35 @@ function renderLib() {
     box.replaceChildren(tb, ...(v.length ? [] : [el("div", { class: "none", text: t("noMatch") })]));
   }
   $("libcount").textContent = `${v.length} / ${lib.length}` + (libPersistent ? "" : " " + t("noLibDB"));
-  const sel = lib.find((p) => p.id === libSel);
-  for (const id of ["libren", "libtags", "libdup", "libdel", "libexp1"]) $(id).disabled = !sel;
-  $("libaud").disabled = !sel || !dev || libBusy;
-  $("libput").disabled = !sel || !dev || !dev.bank || bankSel == null || libBusy;
-  $("libsave").disabled = !dev || libBusy;
-  $("libexport").disabled = !lib.length;
+  updateLibActions();
 }
 ["libq", "libeng", "libtag", "libsort"].forEach((id) => $(id).addEventListener(id === "libq" ? "input" : "change", renderLib));
 
+function updateBankActions() {
+  const b = dev && dev.bank;
+  if (!b) return;
+  const used = b.slots.filter((x) => x.used).length;
+  const s = bankSel == null ? null : b.slots[bankSel];
+  const idle = !libBusy;
+  $("bkload").disabled = !s || !s.used || !idle;
+  $("bkstore").disabled = !s || !idle;
+  $("bkget").disabled = !s || !s.used || !idle;
+  $("bkerase").disabled = !s || !s.used || !idle;
+  $("bkrefresh").disabled = !idle;
+  $("bkexport").disabled = !used || !idle;
+}
+function selectBankRow(slot) {
+  if (bankSel === slot) return;
+  const box = $("banklist"), prev = box.querySelector("tr.sel");
+  if (prev) prev.classList.remove("sel");
+  bankSel = slot;
+  if (slot != null) {
+    const next = box.querySelector(`tr[data-slot="${slot}"]`);
+    if (next) next.classList.add("sel");
+  }
+  updateBankActions();
+  updateLibActions();
+}
 function renderBank() {
   const pane = $("bankpane");
   $("bankhint").hidden = !!(dev && dev.bank);
@@ -9320,7 +9568,7 @@ function renderBank() {
       draggable: x.used ? "true" : null },
       el("td", { text: slotName(x.slot) }), el("td", { text: x.used ? x.name : t("empty") }),
       el("td", { text: x.used ? dev.info.engines[x.engine] || String(x.engine) : "" }));
-    tr.addEventListener("click", () => { bankSel = x.slot; renderBank(); renderLib(); });
+    tr.addEventListener("click", () => selectBankRow(x.slot));
     tr.addEventListener("dblclick", () => { if (x.used) bankLoad(x.slot); });
     tr.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-felucca-slot", String(x.slot)); e.dataTransfer.effectAllowed = "copy"; });
     tr.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-felucca-lib")) { e.preventDefault(); tr.classList.add("over"); } });
@@ -9334,14 +9582,7 @@ function renderBank() {
     tb.append(tr);
   }
   $("banklist").replaceChildren(tb);
-  const s = bankSel == null ? null : b.slots[bankSel];
-  const idle = !libBusy;
-  $("bkload").disabled = !s || !s.used || !idle;
-  $("bkstore").disabled = !s || !idle;
-  $("bkget").disabled = !s || !s.used || !idle;
-  $("bkerase").disabled = !s || !s.used || !idle;
-  $("bkrefresh").disabled = !idle;
-  $("bkexport").disabled = !used || !idle;
+  updateBankActions();
 }
 /* a slot dropped on the library: copy it there */
 $("liblist").addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-felucca-slot")) { e.preventDefault(); $("liblist").classList.add("over"); } });
@@ -9933,11 +10174,21 @@ const lvTouch = (k) => LV.touch.set(k, performance.now());
 const lvP = (label, def) => { const i = dev.pdesc.findIndex((d, k) => d && k < dev.info.pe0 && d.label === label); return i >= 0 ? i : def; };
 const lvG = (label, def) => { const i = dev.gdesc.findIndex((d, k) => d && k > gEng() && d.label === label); return i >= 0 ? i : def; };
 const lvGany = (label, def) => { const i = dev.gdesc.findIndex((d) => d && d.label === label); return i >= 0 ? i : def; };
-const LVP = () => ({ pan: lvP("PAN", 39), filt: lvP("FILT", 50), rev: lvP("REV", 36), dly: lvP("DLY", 35), cho: lvP("CHO", 34), dst: lvP("DST", 33),
-  mode: lvP("MODE", 17), hold: lvP("HOLD", 23), mute: lvP("MUTE", 40) });
-const LVG = () => ({ bpm: lvGany("BPM", 0), swing: lvGany("SWING", 1), filt: lvG("FILT", 29), dust: lvG("DUST", 27), duck: lvG("DUCK", 28),
-  drRev: lvG("REV", 26), drDly: lvG("DLY", 32), ch: [lvG("CH1", 33), lvG("CH2", 34), lvG("CH3", 35)], drCh: lvG("CH4", 24),
-  other: lvG("OTHER", 36), route: lvGany("IN", 14), fxCh: lvG("FX CH", 45), drMap: lvG("DR MAP", 46), remote: lvG("REMOTE", 47) });
+const LVP = () => {
+  if (LV.pDev === dev && LV.pCache) return LV.pCache;
+  const r = { pan: lvP("PAN", 39), filt: lvP("FILT", 50), rev: lvP("REV", 36), dly: lvP("DLY", 35), cho: lvP("CHO", 34), dst: lvP("DST", 33),
+    mode: lvP("MODE", 17), hold: lvP("HOLD", 23), mute: lvP("MUTE", 40) };
+  if (dev?.info && dev.pdesc.length >= dev.info.pcount) { LV.pDev = dev; LV.pCache = r; }
+  return r;
+};
+const LVG = () => {
+  if (LV.gDev === dev && LV.gCache) return LV.gCache;
+  const r = { bpm: lvGany("BPM", 0), swing: lvGany("SWING", 1), filt: lvG("FILT", 29), dust: lvG("DUST", 27), duck: lvG("DUCK", 28),
+    drRev: lvG("REV", 26), drDly: lvG("DLY", 32), ch: [lvG("CH1", 33), lvG("CH2", 34), lvG("CH3", 35)], drCh: lvG("CH4", 24),
+    other: lvG("OTHER", 36), route: lvGany("IN", 14), fxCh: lvG("FX CH", 45), drMap: lvG("DR MAP", 46), remote: lvG("REMOTE", 47) };
+  if (dev?.info && dev.gdesc.length >= dev.info.gcount) { LV.gDev = dev; LV.gCache = r; }
+  return r;
+};
 const lvDrum = (i) => i === (dev && dev.info ? dev.info.ntrk || 4 : 4) - 1;
 const lvGv = (id) => (dev && dev.dump ? dev.dump.g[id] : 0);
 
@@ -10084,13 +10335,22 @@ function lvKnob(label, o0) {              /* o: {min, max, def, bip, get, set, f
   lvSlider(node, o);
   node._lvo = o;                                        /* (LIVE pro: MIDI learn sets it; data-lvm names it) */
   if (o.mid) node.dataset.lvm = o.mid;
+  let prevV = NaN, prevTxt = "";
   node.update = () => {
-    const v = o.get(), f = (v - o.min) / (o.max - o.min || 1), a0 = Math.PI * 0.75, a1 = Math.PI * 2.25;
-    const z = o.bip ? (0 - o.min) / (o.max - o.min) : 0, az = a0 + z * (a1 - a0), av = a0 + f * (a1 - a0);
-    fg.setAttribute("d", Math.abs(av - az) < 0.02 ? "" : lvArc(Math.min(az, av), Math.max(az, av)));
-    val.textContent = o.fmt ? o.fmt(v) : String(v);
-    node.setAttribute("aria-valuenow", String(v));
-    node.setAttribute("aria-valuetext", val.textContent);
+    const v = o.get(), txt = o.fmt ? o.fmt(v) : String(v);
+    if (v === prevV && txt === prevTxt) return;
+    if (v !== prevV) {
+      prevV = v;
+      const f = (v - o.min) / (o.max - o.min || 1), a0 = Math.PI * 0.75, a1 = Math.PI * 2.25;
+      const z = o.bip ? (0 - o.min) / (o.max - o.min) : 0, az = a0 + z * (a1 - a0), av = a0 + f * (a1 - a0);
+      fg.setAttribute("d", Math.abs(av - az) < 0.02 ? "" : lvArc(Math.min(az, av), Math.max(az, av)));
+      node.setAttribute("aria-valuenow", String(v));
+    }
+    if (txt !== prevTxt) {
+      prevTxt = txt;
+      val.textContent = txt;
+      node.setAttribute("aria-valuetext", txt);
+    }
   };
   node.setAttribute("aria-valuemin", String(o.min));
   node.setAttribute("aria-valuemax", String(o.max));
@@ -10109,13 +10369,22 @@ function lvFader(label, o0) {              /* vertical: drag, wheel, keys; o.met
     const r = track.getBoundingClientRect();
     o.set(Math.round(o.min + (1 - (e.clientY - r.top) / r.height) * (o.max - o.min)), true);
   });
+  let prevV = NaN, prevM = -1;
   node.update = () => {
-    const f = (o.get() - o.min) / (o.max - o.min || 1);
+    const v = o.get();
+    if (v === prevV) return;
+    prevV = v;
+    const f = (v - o.min) / (o.max - o.min || 1);
     fill.style.height = (f * 100).toFixed(1) + "%";
     cap.style.bottom = `calc(${(f * 100).toFixed(1)}% - 3px)`;
-    node.setAttribute("aria-valuenow", String(o.get()));
+    node.setAttribute("aria-valuenow", String(v));
   };
-  node.meter = (m) => { meter.firstChild.style.height = (Math.max(0, Math.min(1, m)) * 100).toFixed(1) + "%"; };
+  node.meter = (m) => {
+    const q = Math.round(Math.max(0, Math.min(1, m)) * 1000) / 1000;
+    if (q === prevM) return;
+    prevM = q;
+    meter.firstChild.style.transform = `scaleY(${q})`;
+  };
   node.setAttribute("aria-valuemin", String(o.min));
   node.setAttribute("aria-valuemax", String(o.max));
   return node;
@@ -10147,23 +10416,25 @@ async function lvSetMix(i) {
 }
 function lvLevel(i, v) { LV.tr[i].level = v; lvTouch("lv:" + i); lvRenderStrip(i); lvSetMix(i); }
 function lvMute(i, on) { LV.tr[i].mute = on ? 1 : 0; lvTouch("lv:" + i); lvRenderStrip(i); lvSetMix(i); }
-async function lvParam(i, id, v) {
+async function lvParam(i, id, v, silent = false) {
   const o = LV.tr[i];
   o.p[id] = v;
   lvTouch(`p:${i}:${id}`);
-  lvRenderStrip(i);
+  if (!silent) lvRenderStrip(i);
   if (i === dev.sel) { LV.stale = true; dev.dump.p[id] = v; }
   try {
     const r = parse[CMD.TRACK_PARAM](await rq(req.trackParam(i, id, v), { key: `tp:${i}:${id}`, front: true }));
     if (!dev.link.hasQueued(`tp:${i}:${id}`) && !lvTouched(`p:${i}:${id}`)) { o.p[id] = r.value; lvRenderStrip(i); }
   } catch (e) { report(e); }
 }
-function lvGlobal(id, v, final = true) {
+function lvGlobal(id, v, final = true, silent = false) {
   lvTouch("g:" + id);
   userSet(1, id, v, final);
-  lvRenderMaster();
-  lvRenderState();
-  for (let i = 0; i < LV.tr.length; i++) if (lvDrum(i)) lvRenderStrip(i);
+  if (!silent) {
+    lvRenderMaster();
+    lvRenderState();
+    for (let i = 0; i < LV.tr.length; i++) if (lvDrum(i)) lvRenderStrip(i);
+  }
 }
 async function lvSolo(i) {
   if (!lvOk()) return;
@@ -10211,21 +10482,21 @@ function lvChan(i) {
 const lvPro = () => lvOk() && !!(LV.s && LV.s.pro);   /* (2.7) the firmware has the page's own ops 6..12 */
 const LV_ROLL_LVL = [1, 2, 0, 3];          /* GHOST SOFT NORM HARD -> the FM-1's levels (core.h LV_*) */
 const lvxLaneOf = (note) => (lvGv(LVG().drMap) ? (note - 36) & 15 : DRUM_LANES.findIndex(([n]) => n === note));
-function lvNoteOn(token, track, note, vel) {
+function lvNoteOn(token, track, note, vel, btn = null) {
   if (!dev || LV.held.has(token)) return;
   if (LV.kmode && LV.kmode !== "play" && lvPro()) {    /* (2.7) ROLL / ERASE while held, on the FM-1 itself */
     const drum = lvDrum(track), nt = drum ? lvxLaneOf(note) : note & 127;
     if (nt < 0) return;
     if (LV.kmode === "roll") lvSend(LIVE.ROLL, track, nt, drum ? LV_ROLL_LVL[LV.dlv] : 0, 1);
     else lvSend(LIVE.ERASE, track, nt, 1);
-    LV.held.set(token, { op: LV.kmode, track, note: nt });
+    LV.held.set(token, { op: LV.kmode, track, note: nt, btn });
     return;
   }
   const c = lvChan(track);
   if (c.err) { sayK(c.err); return; }
   if (c.sel && dev.sel !== track) { lvTarget(track); return; }
   dev.output.send([0x90 | c.ch, note & 127, Math.max(1, Math.min(127, vel | 0))]);
-  LV.held.set(token, { ch: c.ch, note, track });
+  LV.held.set(token, { ch: c.ch, note, track, btn });
   if (!lvDrum(track)) LV.lastNote = note & 127;          /* (LIVE pro: a step the grid adds plays this note) */
   if (MOCK) startPreview().then((ok) => { if (ok && LV.held.get(token)) localAudio.note(track, note, true); }).catch(() => {});
 }
@@ -10235,12 +10506,12 @@ function lvNoteOff(token) {
   LV.held.delete(token);
   if (h.op) {
     if (h.op === "roll") lvSend(LIVE.ROLL, h.track, h.note, 0, 0); else lvSend(LIVE.ERASE, h.track, h.note, 0);
-    document.querySelectorAll(`[data-tok="${CSS.escape(token)}"]`).forEach((b) => b.classList.remove("on"));
+    if (h.btn) h.btn.classList.remove("on");
     return;
   }
   try { dev && dev.output.send([0x80 | h.ch, h.note & 127, 0]); } catch (e) { /* unplugged */ }
   if (MOCK) localAudio?.note(h.track, h.note, false);
-  document.querySelectorAll(`[data-tok="${CSS.escape(token)}"]`).forEach((b) => b.classList.remove("on"));
+  if (h.btn) h.btn.classList.remove("on");
 }
 function lvAllOff() {
   for (const tok of [...LV.held.keys()]) lvNoteOff(tok);
@@ -10406,7 +10677,11 @@ function lvBuild() {
   U.tap = el("button", { type: "button", text: t("lvTap"), "data-lvm": "tap", onclick: () => lvTap(LIVE.LY_MIX, LIVE.TAP) });
   const swD = dev.gdesc[g.swing] || { min: 0, max: 100, def: 0 };
   U.swing = lvKnob(t("lvSwing"), { min: swD.min, max: swD.max, def: swD.def, get: () => lvGv(g.swing), set: (v, f) => lvGlobal(g.swing, v, f), mid: "g:1" });
-  U.pos = el("div", { class: "lvpos" });
+  U.posNum = el("b", { text: "–.–" });
+  U.posSub = el("span", { class: "dim" });
+  U.posBeats = [0, 1, 2, 3].map(() => el("i"));
+  U.posBeat = -2;
+  U.pos = el("div", { class: "lvpos" }, U.posNum, U.posSub, el("span", { class: "lvbeat" }, ...U.posBeats));
   U.loop = el("button", { type: "button", class: "tog", "data-lvm": "loop", onclick: () => { if (!LV.s || LV.s.songMode) lvTap(LIVE.LY_SONG, LIVE.SONG); } , text: t("lvLoop") });
   U.song = el("button", { type: "button", class: "tog", "data-lvm": "song", onclick: () => { if (!LV.s || !LV.s.songMode) lvTap(LIVE.LY_SONG, LIVE.SONG); }, text: t("lvSong") });
   U.srec = el("button", { type: "button", class: "tog", "data-lvm": "songrec", onclick: () => lvTap(LIVE.LY_SONG, LIVE.SONG_REC), text: t("lvSongRec") });
@@ -10524,10 +10799,13 @@ function lvBuild() {
   box.replaceChildren(U.needs, lvxBuildGuide(), transport, secs, scenes,
     el("div", { class: "lvcols" }, el("div", { class: "lvmain" }, mixerBox, playBox, U.perf), el("div", { class: "lvside" }, fxBox, master, plBox)),
     el("p", { class: "dim lvkeyshelp", text: t("lvShortcuts") }));
+  U.synthEls = [...box.querySelectorAll(".lvsynth")];
+  U.drumEls = [...box.querySelectorAll(".lvdrumv")];
   lvBuildKeys();
   LV.built = dev;
   LV.lang = lang;
   lvxBuildPerf();
+  lvxIndexLvm();
   lvxTips();
   lvxRenderAll();
 }
@@ -10600,13 +10878,15 @@ function lvBuildKeys() {
     B.forEach(([s, k]) => blacks.push({ semi: o * 12 + s, x: o * 7 + k }));
   }
   whites.push({ semi: 24, x: 14 });
+  U.keyBtns = [];
   const key = (k, black) => {
     const b = el("button", { type: "button", class: black ? "bk" : "wk", style: `--x:${k.x}`, "data-semi": k.semi });
     const tok = "lvk:" + k.semi;
     b.dataset.tok = tok;
     const ki = k.semi < 16 ? LV_KEYS[k.semi] : null;
     if (ki) b.append(el("kbd", { text: ki.toUpperCase() }));
-    lvHold(b, () => { lvNoteOn(tok, LV.target, (LV.oct + 1) * 12 + k.semi, LV.vel); b.classList.add("on"); }, () => lvNoteOff(tok));
+    lvHold(b, () => { lvNoteOn(tok, LV.target, (LV.oct + 1) * 12 + k.semi, LV.vel, b); b.classList.add("on"); }, () => lvNoteOff(tok));
+    U.keyBtns[k.semi] = b;
     return b;
   };
   U.keys.replaceChildren(...whites.map((k) => key(k, false)), ...blacks.map((k) => key(k, true)));
@@ -10614,7 +10894,7 @@ function lvBuildKeys() {
     const b = el("button", { type: "button", class: "lvpad", "data-lvm": "pad:" + lane }, el("b", { text: name }), el("kbd", { text: LV_KEYS[lane].toUpperCase() }));
     const tok = "lvp:" + lane;
     b.dataset.tok = tok;
-    lvHold(b, () => { lvNoteOn(tok, LV.target, lvDrumNote(lane), LV_VEL[LV.dlv]); b.classList.add("on"); }, () => lvNoteOff(tok));
+    lvHold(b, () => { lvNoteOn(tok, LV.target, lvDrumNote(lane), LV_VEL[LV.dlv], b); b.classList.add("on"); }, () => lvNoteOff(tok));
     return b;
   });
   U.pads.replaceChildren(...U.padBtns);
@@ -10676,8 +10956,8 @@ function lvRenderPlay() {
   U.targets.forEach((b, i) => b.setAttribute("aria-pressed", String(i === LV.target)));
   U.keys.hidden = drum;
   U.pads.hidden = !drum;
-  document.querySelectorAll("#lv .lvsynth").forEach((x) => { x.hidden = drum; });
-  document.querySelectorAll("#lv .lvdrumv").forEach((x) => { x.hidden = !drum; });
+  for (const x of U.synthEls) x.hidden = drum;
+  for (const x of U.drumEls) x.hidden = !drum;
   U.lvls.forEach((b, k) => b.setAttribute("aria-pressed", String(k === LV.dlv)));
   U.octV.textContent = `C${LV.oct}–C${LV.oct + 2}`;
   U.vel.style.setProperty("--p", (LV.vel / 127 * 100).toFixed(1) + "%");
@@ -10693,7 +10973,7 @@ function lvRenderPlay() {
   U.kmodes.forEach((b, k) => b.setAttribute("aria-pressed", String(["play", "roll", "erase"][k] === LV.kmode)));
   U.keys.classList.toggle("roll", LV.kmode === "roll"); U.keys.classList.toggle("erase", LV.kmode === "erase");
   U.pads.classList.toggle("roll", LV.kmode === "roll"); U.pads.classList.toggle("erase", LV.kmode === "erase");
-  if (!U.rollRate.firstChild && dev.gdesc[30]) U.rollRate.append(lvxCtl(1, 30, LV.target, dev.gdesc[30], t("lvxRollRate")));
+  if (!U.rollRate.firstChild && dev.gdesc[30]) { U.rollRate.append(lvxCtl(1, 30, LV.target, dev.gdesc[30], t("lvxRollRate"))); lvxIndexLvm(); }
   U.rollRate.hidden = LV.kmode !== "roll";
   if (U.rollRate.firstChild && U.rollRate.firstChild.update) U.rollRate.firstChild.update();
 }
@@ -10737,22 +11017,33 @@ function lvRenderState() {
   /* the position: the drum track's step as bar.beat (16 steps a bar), the song's part */
   const ds = s && s.tracks[s.tracks.length - 1];
   const st = ds ? ds.step : 0;
-  U.pos.replaceChildren(el("b", { text: playing && ds ? `${Math.floor(st / 16) + 1}.${Math.floor((st % 16) / 4) + 1}` : "–.–" }),
-    el("span", { class: "dim", text: s && s.songRuns ? `${t("lvSong")} ${s.songAt + 1}/${s.songLen} · ${t("lvBar")} ${s.songBar + 1}/${s.songBars}` : t("lvBar") }),
-    el("span", { class: "lvbeat" }, ...[0, 1, 2, 3].map((k) => el("i", { class: playing && Math.floor((st % 16) / 4) === k ? "on" : "" }))));
+  const posNumTxt = playing && ds ? `${Math.floor(st / 16) + 1}.${Math.floor((st % 16) / 4) + 1}` : "–.–";
+  if (U.posNum.textContent !== posNumTxt) U.posNum.textContent = posNumTxt;
+  const posSubTxt = s && s.songRuns ? `${t("lvSong")} ${s.songAt + 1}/${s.songLen} · ${t("lvBar")} ${s.songBar + 1}/${s.songBars}` : t("lvBar");
+  if (U.posSub.textContent !== posSubTxt) U.posSub.textContent = posSubTxt;
+  const beat = playing ? Math.floor((st % 16) / 4) : -1;
+  if (U.posBeat !== beat) {
+    U.posBeat = beat;
+    for (let k = 0; k < 4; k++) U.posBeats[k].classList.toggle("on", k === beat);
+  }
   U.secs.forEach((b, k) => {
     const used = s ? (s.ready >> k) & 1 : dev.slotUsed[k];
     const cur = s && s.sec === k, next = s && s.next === k;
     b.classList.toggle("cur", !!cur);
     b.classList.toggle("next", !!next);
     b.classList.toggle("empty", !used);
-    b.lastChild.textContent = t(next ? "lvSecNext" : cur ? "lvSecPlaying" : used ? "" : "lvSecEmpty");
+    const secTxt = t(next ? "lvSecNext" : cur ? "lvSecPlaying" : used ? "" : "lvSecEmpty");
+    if (b.lastChild.textContent !== secTxt) b.lastChild.textContent = secTxt;
   });
   if (s) s.tracks.forEach((x, i) => {
     const st2 = U.strips[i];
     if (!st2) return;
     st2.fader.meter(x.meter ? Math.max(0, (x.meter - 48) / 80) : 0);
-    st2.prog.firstChild.style.width = (playing ? ((x.step + 1) / Math.max(1, x.len)) * 100 : 0).toFixed(1) + "%";
+    const progVal = playing ? (x.step + 1) / Math.max(1, x.len) : 0;
+    if (st2.progVal !== progVal) {
+      st2.progVal = progVal;
+      st2.prog.firstChild.style.transform = `scaleX(${progVal.toFixed(4)})`;
+    }
     lvRenderStripFlags(i);
   });
   lvRenderFx();
@@ -10797,9 +11088,9 @@ document.addEventListener("fullscreenchange", () => {
 const LVS = {
   scenes: new Array(LVX.NSCENE).fill(null), names: [], morph: 0, store: false, sounds: false, tempo: false,
   xa: 0, xb: 1, xf: 0, anim: 0, cur: -1, busy: false,
-  learn: false, target: null, map: {}, edge: new Map(), ins: new Set(),
+  learn: false, wasLearn: false, target: null, map: {}, edge: new Map(), ins: new Set(),
   lock: false, rec: null, setStart: 0, tab: "sound", favs: new Set(), edesc: {}, keyAll: false,
-  grid: { track: -1, page: 0, steps: [], fill: null, at: 0, loading: false },
+  grid: null,
   restored: false, saveT: 0,
 };
 const LVX_TABS = ["sound", "arp", "fx", "steps"];
@@ -10851,17 +11142,21 @@ async function lvxStore(k) {
 /* the values of v onto the FM-1: only what differs from the page's (TRACK_MIX, TRACK_PARAM, SET; queued by key, so a
    morph's later value replaces one not sent yet) */
 function lvxSend(v, final) {
+  const dirtyStrips = new Set();
   v.tracks.forEach((x, i) => {
     const o = LV.tr[i];
     if (!o) return;
-    if (o.level !== x.level || (o.mute ? 1 : 0) !== x.mute) { o.level = x.level; o.mute = x.mute; lvTouch("lv:" + i); lvSetMix(i); }
-    for (const [id, val] of Object.entries(x.p)) if (o.p[id] !== val) lvParam(i, +id, val);
-    if (x.e && !lvDrum(i)) x.e.forEach((val, k) => { if (val != null && o.p[LVX.E0 + k] !== val) lvParam(i, LVX.E0 + k, val); });
-    lvRenderStrip(i);
+    if (o.level !== x.level || (o.mute ? 1 : 0) !== x.mute) { o.level = x.level; o.mute = x.mute; lvTouch("lv:" + i); lvSetMix(i); dirtyStrips.add(i); }
+    for (const [id, val] of Object.entries(x.p)) if (o.p[id] !== val) { lvParam(i, +id, val, true); dirtyStrips.add(i); }
+    if (x.e && !lvDrum(i)) x.e.forEach((val, k) => { if (val != null && o.p[LVX.E0 + k] !== val) { lvParam(i, LVX.E0 + k, val, true); dirtyStrips.add(i); } });
   });
-  for (const [id, val] of Object.entries(v.g)) if (lvGv(+id) !== val) lvGlobal(+id, val, final);
-  if (v.bpm != null && lvGv(LVX.BPM) !== v.bpm) lvGlobal(LVX.BPM, v.bpm, final);
-  lvxRenderPerf();
+  let gDirty = false;
+  for (const [id, val] of Object.entries(v.g)) if (lvGv(+id) !== val) { lvGlobal(+id, val, final, true); gDirty = true; }
+  if (v.bpm != null && lvGv(LVX.BPM) !== v.bpm) { lvGlobal(LVX.BPM, v.bpm, final, true); gDirty = true; }
+  if (gDirty) for (let i = 0; i < LV.tr.length; i++) if (lvDrum(i)) dirtyStrips.add(i);
+  for (const i of dirtyStrips) lvRenderStrip(i);
+  if (gDirty) { lvRenderMaster(); lvRenderState(); }
+  if (gDirty || !dirtyStrips.has(LV.target)) lvxRenderPerf();
 }
 /* a scene's sounds first (a sound brings its own values: the scene's go over them after) */
 async function lvxSounds(sc) {
@@ -11048,6 +11343,7 @@ function lvxBuildPerf() {
   } else { body = [lvxBuildGrid()]; ctls.push(...U.gridCtl); }
   U.perfCtls = ctls;
   U.perfBody.replaceChildren(el("p", { class: "dim lvtabsub", text: t("lvxTabSub_" + LVS.tab) }), ...body.filter(Boolean));
+  lvxIndexLvm();
   lvxTips(U.perfBody);
   lvxRenderPerf();
 }
@@ -11063,20 +11359,24 @@ function lvxRenderPerf() {
 }
 
 /* ---- the steps of the track the keys play: 16 a page (a drum lane a row), a tap toggles, a right-click its fill */
+function lvxGridPage(track, page) {
+  // In-flight reads and edits retain their own page, even across a reconnect.
+  return { device: dev, track, page, steps: [], fill: null, at: 0, loading: false, rev: 0 };
+}
 function lvxBuildGrid() {
   const U = LV.ui, i = LV.target, drum = lvDrum(i), pd = (id) => dev.pdesc[id];
-  const g = LVS.grid;
-  if (g.track !== i) { g.track = i; g.page = 0; g.steps = []; g.fill = null; }
-  U.grid = el("div", { class: "lvgrid" + (drum ? " drum" : "") });
   const len = (LV.tr[i] || { p: [] }).p[29] ?? 16, pages = Math.max(1, Math.ceil(len / 16));
+  if (LVS.grid?.device !== dev || LVS.grid?.track !== i || LVS.grid.page >= pages) LVS.grid = lvxGridPage(i, 0);
+  const g = LVS.grid;
+  U.grid = el("div", { class: "lvgrid" + (drum ? " drum" : "") });
   U.gridPages = el("span", { class: "seg" }, ...Array.from({ length: pages }, (_, k) => el("button", { type: "button", text: String(k + 1),
-    "aria-pressed": String(k === g.page), onclick: () => { g.page = k; lvxBuildPerf(); lvxLoadGrid(); } })));
+    "aria-pressed": String(k === g.page), onclick: () => { LVS.grid = lvxGridPage(i, k); lvxBuildPerf(); } })));
   const ctl = [29, 30, 31, 32].map((id) => lvxCtl(0, id, i, pd(id), null, (v) => { if (v !== undefined) lvxRenderGrid(); })).filter(Boolean);
   U.gridCtl = ctl;
   if (!g.steps.length || g.at < Date.now() - 2500) lvxLoadGrid();
   /* (2.7) the pattern's tools, as EDIT + KNOB 1..3: shift it, x2 / half, transpose (each one undo) */
   const pt = (tool, up, lbl) => el("button", { type: "button", text: t(lbl), "data-lvm": `pat:${tool}:${up}`,
-    onclick: async () => { await lvSend(LIVE.PATTERN, i, tool, up ? 1 : 0); await lvReadTrack(i); g.at = 0; lvxBuildPerf(); } });
+    onclick: async () => { await lvSend(LIVE.PATTERN, i, tool, up ? 1 : 0); await lvReadTrack(i); if (LVS.grid === g) { LVS.grid = lvxGridPage(i, g.page); lvxBuildPerf(); } } });
   const tools = el("div", { class: "lvgrp lvxpro lvpattools" }, el("span", { class: "dim", text: t("lvxPattern") }),
     pt(0, 0, "lvxShiftL"), pt(0, 1, "lvxShiftR"), pt(1, 0, "lvxHalf"), pt(1, 1, "lvxDouble"),
     ...(drum ? [] : [pt(2, 0, "lvxTrDown"), pt(2, 1, "lvxTrUp")]));
@@ -11086,7 +11386,9 @@ function lvxBuildGrid() {
 }
 async function lvxLoadGrid() {
   const g = LVS.grid, i = g.track, d = dev;
-  if (!d || g.loading || i < 0) return;
+  if (!d || d !== g.device || g.loading || i < 0) return;
+  const rev = g.rev;
+  const stale = () => d !== dev || g !== LVS.grid || g.rev !== rev;
   g.loading = true;
   g.at = Date.now();
   try {
@@ -11094,51 +11396,69 @@ async function lvxLoadGrid() {
     for (let k = 0; k < 16; k++) {
       const idx = g.page * 16 + k;
       if (idx >= (d.info.nstep || 64)) break;
-      out.push(drum ? parse[CMD.DRUM_STEP](await rq(req.drumStep(idx), { key: "lvg:" + idx, quiet: true }))
-        : parse[CMD.TRACK_STEP](await rq(req.trackStep(i, idx), { key: "lvg:" + idx, quiet: true })));
-      if (d !== dev || g.track !== i) return;
+      out.push(drum ? parse[CMD.DRUM_STEP](await rq(req.drumStep(idx), { key: `lvg:${i}:${idx}`, quiet: true }))
+        : parse[CMD.TRACK_STEP](await rq(req.trackStep(i, idx), { key: `lvg:${i}:${idx}`, quiet: true })));
+      if (stale()) return;
     }
+    const fill = d.info.proto >= 8 ? parse[CMD.FILL_GET](await rq(req.fillGet(i), { key: "lvg:fill:" + i, quiet: true })).fill : null;
+    if (stale()) return;
     g.steps = out;
-    if (d.info.proto >= 8) g.fill = parse[CMD.FILL_GET](await rq(req.fillGet(i), { key: "lvg:fill", quiet: true })).fill;
+    g.fill = fill;
     g.at = Date.now();
+    g.rev++;
   } catch (e) { if (e.message !== "closed") report(e); }
   finally { g.loading = false; }
   lvxRenderGrid();
 }
 async function lvxToggle(idx, lane) {
   const g = LVS.grid, i = g.track, k = idx - g.page * 16, st = g.steps[k];
-  if (!st || !dev) return;
+  if (!st || !dev || dev !== g.device) return;
+  const drum = lvDrum(i);
+  const next = drum ? previewToggleDrum(st, lane) : previewToggleStep(st, LV.lastNote ?? 60);
+  const pending = g.steps[k] = { ...next, index: idx };
+  g.rev++;
+  lvxRenderGrid();
   try {
-    if (lvDrum(i)) {
-      const nd = previewToggleDrum(st, lane);
-      g.steps[k] = { ...nd, index: idx };
-      lvxRenderGrid();
-      g.steps[k] = parse[CMD.DRUM_STEP](await rq(req.drumStep(idx, nd), { key: "dstep:" + idx, front: true }));
-    } else {
-      const ns = previewToggleStep(st, LV.lastNote ?? 60);
-      g.steps[k] = { ...ns, index: idx };
-      lvxRenderGrid();
-      g.steps[k] = parse[CMD.TRACK_STEP](await rq(req.trackStep(i, idx, ns), { key: "tstep:" + idx, front: true }));
-    }
+    const reply = drum ? parse[CMD.DRUM_STEP](await rq(req.drumStep(idx, next), { key: "dstep:" + idx, front: true }))
+      : parse[CMD.TRACK_STEP](await rq(req.trackStep(i, idx, next), { key: `tstep:${i}:${idx}`, front: true }));
+    if (dev !== g.device) return;
     if (i === dev.sel) LV.stale = true;
-  } catch (e) { report(e); }
+    if (g !== LVS.grid || g.steps[k] !== pending) return;
+    g.steps[k] = reply;
+  } catch (e) {
+    report(e);
+    if (g !== LVS.grid || g.steps[k] !== pending) return;
+    g.steps[k] = st;
+    g.at = 0;
+  }
+  g.rev++;
   lvxRenderGrid();
 }
 async function lvxFill(idx) {
   const g = LVS.grid;
-  if (!g.fill || !dev || dev.info.proto < 8) return;
-  const c = (fillGet(g.fill, idx) % 3 + 1) % 3;
+  if (!g.fill || !dev || dev !== g.device || dev.info.proto < 8) return;
+  const old = fillGet(g.fill, idx), c = (old % 3 + 1) % 3;
   fillSet(g.fill, idx, c);
+  g.rev++;
   lvxRenderGrid();
-  try { const r = parse[CMD.FILL_SET](await rq(req.fillSet(g.track, idx, c), { key: "fill:" + idx, front: true })); fillSet(g.fill, idx, r.cond); }
-  catch (e) { report(e); }
+  try {
+    const r = parse[CMD.FILL_SET](await rq(req.fillSet(g.track, idx, c), { key: `fill:${g.track}:${idx}`, front: true }));
+    if (g !== LVS.grid || fillGet(g.fill, idx) !== c) return;
+    fillSet(g.fill, idx, r.cond);
+  } catch (e) {
+    report(e);
+    if (g !== LVS.grid || fillGet(g.fill, idx) !== c) return;
+    fillSet(g.fill, idx, old);
+    g.at = 0;
+  }
+  g.rev++;
   lvxRenderGrid();
 }
 function lvxRenderGrid() {                           /* the cells, from the steps read */
   const U = LV.ui, g = LVS.grid;
-  if (!U.grid || !U.grid.isConnected) return;
+  if (!g || !U.grid || !U.grid.isConnected || g.device !== dev) return;
   const i = g.track, drum = lvDrum(i), len = (LV.tr[i] || { p: [] }).p[29] ?? 16;
-  const sig = JSON.stringify([i, g.page, len, g.steps, g.fill]);
+  const sig = `${i}:${g.page}:${len}:${g.rev}`;
   if (U.grid.dataset.sig !== sig) {
     U.grid.dataset.sig = sig;
     U.gridCols = Array.from({ length: 16 }, () => []);
@@ -11218,6 +11538,14 @@ function lvxMidiOn() {
 function lvxMidiOff() { for (const inp of LVS.ins) inp.removeEventListener("midimessage", lvxMidiIn); LVS.ins.clear(); }
 function lvxMidiIn(e) { lvxMidi(e.data); }
 if (MOCK) { window.__lvxMidi = (d) => lvxMidi(Uint8Array.from(d)); window.__lvs = LVS; window.__mockState = () => mock && mock.state; }   /* (the mock has no controller: the tests play one) */
+function lvxIndexLvm() {
+  const box = $("lv");
+  if (!box) return;
+  const nodes = [...box.querySelectorAll("[data-lvm]")], map = new Map();
+  for (const n of nodes) if (!map.has(n.dataset.lvm)) map.set(n.dataset.lvm, n);
+  LV.ui.lvmNodes = nodes;
+  LV.ui.lvmMap = map;
+}
 function lvxMidi(data) {
   if (tab !== "live" || !LV.built) return;
   const m = LVX.midiKey(data);
@@ -11234,7 +11562,9 @@ function lvxMidi(data) {
   }
   const id = LVS.map[m.key];
   if (!id) return;
-  const node = document.querySelector(`#lv [data-lvm="${CSS.escape(id)}"]`);
+  if (!LV.ui.lvmMap) lvxIndexLvm();
+  let node = LV.ui.lvmMap.get(id);
+  if (node && !node.isConnected) { lvxIndexLvm(); node = LV.ui.lvmMap.get(id); }
   if (!node) return;
   const was = LVS.edge.get(m.key) || false;
   LVS.edge.set(m.key, m.on);
@@ -11251,13 +11581,16 @@ function lvxRenderLearn() {
   if (!U.learn) return;
   U.learn.setAttribute("aria-pressed", String(LVS.learn));
   $("lv").classList.toggle("learn", LVS.learn);
-  const mapped = new Set(Object.values(LVS.map));
-  document.querySelectorAll("#lv [data-lvm]").forEach((n) => {
-    n.classList.toggle("lvmapped", LVS.learn && mapped.has(n.dataset.lvm));
-    n.classList.toggle("lvlearnat", LVS.learn && LVS.target === n.dataset.lvm);
-  });
   U.learnMsg.hidden = !LVS.learn;
   U.learnMsg.textContent = !LVS.learn ? "" : LVS.target ? t("lvxLearnWait").replace("{x}", LVS.target) : t("lvxLearnPick");
+  if (!LVS.learn && !LVS.wasLearn) return;
+  LVS.wasLearn = LVS.learn;
+  const mapped = LVS.learn ? new Set(Object.values(LVS.map)) : null;
+  const nodes = U.lvmNodes || document.querySelectorAll("#lv [data-lvm]");
+  for (const n of nodes) {
+    n.classList.toggle("lvmapped", LVS.learn && mapped.has(n.dataset.lvm));
+    n.classList.toggle("lvlearnat", LVS.learn && LVS.target === n.dataset.lvm);
+  }
 }
 /* in learn mode a tap picks the control instead of using it; a right-click forgets its mapping */
 function lvxLearnPick(e) {
@@ -11290,18 +11623,26 @@ async function lvxRecStart() {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: want ? { exact: want.deviceId } : undefined, channelCount: 2,
       echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     const ctx = new AudioContext();
-    const code = `class R extends AudioWorkletProcessor{process(i){const x=i[0];if(x&&x.length){const l=x[0],r=x[1]||x[0],o=new Float32Array(l.length*2);
-      for(let k=0;k<l.length;k++){o[2*k]=l[k];o[2*k+1]=r[k];}this.port.postMessage(o,[o.buffer]);}return true;}}registerProcessor("lvx-rec",R);`;
+    const code = `class R extends AudioWorkletProcessor{constructor(){super();this.b=new Int16Array(4096);this.p=0;this.pk=0;this.done=false;
+      this.port.onmessage=(e)=>{if(e.data==="flush"){this.done=true;const o=this.p?this.b.slice(0,this.p):null;this.p=0;
+        this.port.postMessage({pcm:o,peak:this.pk,done:true},o?[o.buffer]:[]);}};}
+      process(i){if(this.done)return false;const x=i[0];if(x&&x.length){const l=x[0],r=x[1]||x[0];
+        for(let k=0;k<l.length;k++){const a=l[k],b=r[k],ca=a<-1?-1:a>1?1:a,cb=b<-1?-1:b>1?1:b;
+          const aa=ca<0?-ca:ca,ab=cb<0?-cb:cb;if(aa>this.pk)this.pk=aa;if(ab>this.pk)this.pk=ab;
+          this.b[this.p++]=ca<0?ca*32768:ca*32767;this.b[this.p++]=cb<0?cb*32768:cb*32767;
+          if(this.p===this.b.length){const o=this.b;this.b=new Int16Array(4096);this.p=0;const pk=this.pk;this.pk=0;
+            this.port.postMessage({pcm:o,peak:pk},[o.buffer]);}}}return true;}}registerProcessor("lvx-rec",R);`;
     const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
     await ctx.audioWorklet.addModule(url);
     URL.revokeObjectURL(url);
     const src = ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(ctx, "lvx-rec"), mute = ctx.createGain();
     mute.gain.value = 0;
-    const rec = { ctx, stream, src, node, mute, chunks: [], n: 0, peak: 0, t0: Date.now(), name: want ? want.label : "" };
+    const rec = { ctx, stream, src, node, mute, chunks: [], n: 0, peak: 0, t0: Date.now(), name: want ? want.label : "", onDone: null };
     node.port.onmessage = (ev) => {
-      const pc = LVX.pcm16(ev.data);
-      rec.chunks.push(pc); rec.n += pc.length;
-      for (let k = 0; k < ev.data.length; k += 8) rec.peak = Math.max(rec.peak, Math.abs(ev.data[k]));
+      const { pcm, peak, done } = ev.data;
+      if (pcm && pcm.length) { rec.chunks.push(pcm); rec.n += pcm.length; }
+      if (peak > rec.peak) rec.peak = peak;
+      if (done && rec.onDone) rec.onDone();
     };
     src.connect(node); node.connect(mute); mute.connect(ctx.destination);
     LVS.rec = rec;
@@ -11314,12 +11655,23 @@ function lvxRecStop() {
   const r = LVS.rec;
   if (!r) return;
   LVS.rec = null;
-  try { r.src.disconnect(); r.node.disconnect(); r.stream.getTracks().forEach((x) => x.stop()); r.ctx.close(); } catch (e) { /* gone */ }
-  if (r.n) {
-    const d = new Date(), stamp = `${today()}-${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}`;
-    downloadBytes(`SLOOP-live-${stamp}.wav`, LVX.wav(r.chunks, r.ctx.sampleRate, 2));
-    sayK("lvxRecSaved", LVX.clock(Date.now() - r.t0));
-  }
+  const sr = r.ctx.sampleRate;
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    try { r.src.disconnect(); r.node.disconnect(); r.stream.getTracks().forEach((x) => x.stop()); r.ctx.close(); } catch (e) { /* gone */ }
+    if (r.n) {
+      const d = new Date(), stamp = `${today()}-${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}`;
+      downloadBytes(`SLOOP-live-${stamp}.wav`, LVX.wav(r.chunks, sr, 2));
+      sayK("lvxRecSaved", LVX.clock(Date.now() - r.t0));
+    }
+    lvxRenderTools();
+  };
+  r.onDone = finish;
+  const timer = setTimeout(finish, 150);
+  try { r.node.port.postMessage("flush"); } catch (e) { finish(); }
   lvxRenderTools();
 }
 function lvxRenderTools() {
@@ -11327,8 +11679,10 @@ function lvxRenderTools() {
   if (!U.clock) return;
   const now = new Date(), r = LVS.rec;
   if (LV.s && LV.s.playing && !LVS.setStart) LVS.setStart = Date.now();
-  U.clock.replaceChildren(el("b", { text: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}` }),
-    el("span", { class: "dim", text: `${t("lvxSet")} ${LVS.setStart ? LVX.clock(Date.now() - LVS.setStart) : "–:––"}` }));
+  const hm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  if (U.clockHm.textContent !== hm) U.clockHm.textContent = hm;
+  const setTxt = `${t("lvxSet")} ${LVS.setStart ? LVX.clock(Date.now() - LVS.setStart) : "–:––"}`;
+  if (U.clockSet.textContent !== setTxt) U.clockSet.textContent = setTxt;
   U.recSet.classList.toggle("on", !!r);
   U.recSet.setAttribute("aria-pressed", String(!!r));
   setLabel(U.recSet, r ? `${t("lvxRecStop")} ${LVX.clock(Date.now() - r.t0)}` : t("lvxRecSet"));
@@ -11336,7 +11690,9 @@ function lvxRenderTools() {
 }
 function lvxBuildTools() {
   const U = LV.ui;
-  U.clock = el("button", { type: "button", class: "lvclock", title: t("lvxSetReset"), onclick: () => { LVS.setStart = 0; lvxRenderTools(); } });
+  U.clockHm = el("b");
+  U.clockSet = el("span", { class: "dim" });
+  U.clock = el("button", { type: "button", class: "lvclock", title: t("lvxSetReset"), onclick: () => { LVS.setStart = 0; lvxRenderTools(); } }, U.clockHm, U.clockSet);
   U.lock = lvHold(el("button", { type: "button", class: "tog lvlockbtn" }), () => {
     if (!LVS.lock) { lvxLock(true); return; }
     U.lock._t = setTimeout(() => lvxLock(false), 800);   /* unlocking: hold it a moment (no accident on stage) */
@@ -11514,9 +11870,9 @@ window.addEventListener("keydown", (e) => {
     const b = LV.ui.fx[li]; const prev = up; up = () => { b?.classList.remove("on"); if (prev) prev(); };
   } else if (li >= 0) {
     const tok = "lvkb:" + e.code, drum = lvDrum(LV.target);
-    lvNoteOn(tok, LV.target, drum ? lvDrumNote(li) : (LV.oct + 1) * 12 + li, drum ? LV_VEL[LV.dlv] : LV.vel);
-    const b = drum ? LV.ui.padBtns[li] : LV.ui.keys.querySelector(`[data-semi="${li}"]`);
-    if (b) { b.classList.add("on"); b.dataset.tok = tok; }
+    const b = drum ? LV.ui.padBtns[li] : LV.ui.keyBtns[li];
+    lvNoteOn(tok, LV.target, drum ? lvDrumNote(li) : (LV.oct + 1) * 12 + li, drum ? LV_VEL[LV.dlv] : LV.vel, b);
+    if (b) b.classList.add("on");
     up = () => { lvNoteOff(tok); b?.classList.remove("on"); };
   } else return;
   e.preventDefault();

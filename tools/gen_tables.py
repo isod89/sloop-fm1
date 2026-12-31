@@ -36,12 +36,12 @@ def main(path):
     # entry is floor(f / FS * 2^32), and floor(floor(x) / 2^k) = floor(x / 2^k): every golden render is unchanged)
     L += arr("PITCH_OCT", "uint32_t", inc[2048 - 192:], 8)
     L += ["/* phase increment of pitch p, 1/16 semitone 0..2047: the top octave's entry, k octaves down */",
-          "static inline uint32_t pitch_inc(uint32_t p)",
+          "static __attribute__((noinline)) uint32_t pitch_inc(uint32_t p)",
           "{",
           "    uint32_t k;",
           "    if (p > 2047u)",
           "        p = 2047u;",
-          "    k = (2047u - p) / 192u;",
+          "    k = ((2047u - p) * 2731u) >> 19;",
           "    return PITCH_OCT[p + 192u * k - (2048u - 192u)] >> k;",
           "}"]
     # times 1 ms .. 10 s (exponential), env in Q24 (1.0 = 1<<24)
@@ -55,7 +55,7 @@ def main(path):
     L += arr("ENV_EXP", "uint16_t", exp_k)
     # LFO 0.05 .. 40 Hz, phase increment per control tick
     hz = [0.05 * (800 ** (v / 127)) for v in range(128)]
-    L += arr("LFO_HZ_X100", "uint32_t", [int(round(h * 100)) for h in hz], 10)
+    L += arr("LFO_HZ_X100", "uint16_t", [int(round(h * 100)) for h in hz], 12)
     L += arr("LFO_INC", "uint32_t", [int(h * CTL / FS * 2 ** 32) for h in hz], 8)
     # filter cutoff 30 Hz .. 16 kHz
     fc = [30.0 * ((16000 / 30) ** (v / 127)) for v in range(128)]
@@ -65,7 +65,6 @@ def main(path):
     # level: 0 = off, else dB = (v - 112) / 2  (112 = 0 dB, 127 = +7.5 dB)
     db = [None] + [(v - 112) / 2 for v in range(1, 128)]
     L += arr("LEVEL_Q12", "uint16_t", [0] + [int(round(4096 * 10 ** (d / 20))) for d in db[1:]])
-    L += arr("LEVEL_DB_X10", "int16_t", [-999] + [int(round(d * 10)) for d in db[1:]])
     # per-sample exponential decay for drum voices: 5 ms .. 4 s to -60 dB, Q16
     dms = [5.0 * (800 ** (v / 127)) for v in range(128)]
     L += arr("DECAY_K", "uint16_t", [min(65535, int(65536 * math.exp(-6.9 / (m / 1000 * FS)))) for m in dms])
@@ -98,9 +97,22 @@ def fm6_tables():
          f"#define FM6_FREQ_R {int(round(2 ** 40 / FS))}u   /* 2^40 / FS: the Q30 mantissa -> a Q24 phase increment (fm6_freq) */",
          f"#define FM6_AMS_C0 {int(round(12.2 * math.log2(math.e) * 2 ** 24))}   /* log2(e^12.2), Q24 (the AMS curve) */",
          f"#define FM6_AMS_K {int(round(0.07 / 262144 * math.log2(math.e) * 2 ** 24 * 1024))}      /* d/dsensamp of it, Q24 / 1024 */"]
-    # 2^(i / 1024) - 1, Q30: the mantissa of Exp2::lookup and Freqlut::lookup (linear between the points, as
-    # msfa's: within 6e-8 of 2^x; a Q16 table drifted the partials of a ratio against each other)
-    L += arr("FM6_EXP2", "uint32_t", [int(round((1 << 30) * (2 ** (i / 1024) - 1))) for i in range(1025)], 8)
+    # 2^(i / 1024) - 1, Q30: split into 32-entry coarse + 32-entry fine + 1-bit exactness correction (384 B vs 4,100 B).
+    # Verified bit-for-bit against round(2^30 * (2^(i / 1024) - 1)) for every i in 0..1024.
+    exp2_ref = [int(round((1 << 30) * (2 ** (i / 1024) - 1))) for i in range(1025)]
+    exp2_hi = [int(round((1 << 32) * (2 ** (hi / 32) - 1))) for hi in range(32)]
+    exp2_lo = [int(round((1 << 37) * (2 ** (lo / 1024) - 1))) for lo in range(32)]
+    exp2_c = [0] * 128
+    for k in range(1024):
+        h, lo = exp2_hi[k >> 5], exp2_lo[k & 31]
+        v = ((h << 7) + (lo << 2) + ((h * lo) >> 30) + 184) >> 9
+        diff = exp2_ref[k] - v
+        assert diff in (0, 1), f"FM6_EXP2 split mismatch at {k}: ref={exp2_ref[k]} v={v}"
+        if diff:
+            exp2_c[k >> 3] |= 1 << (k & 7)
+    L += arr("FM6_EXP2_HI", "uint32_t", exp2_hi, 8)
+    L += arr("FM6_EXP2_LO", "uint32_t", exp2_lo, 8)
+    L += arr("FM6_EXP2_C", "uint8_t", exp2_c, 16)
     lforatio = int(4437500000.0 * CTL / FS)                                  # msfa Lfo::lforatio_ (uint32)
     L += arr("FM6_LFO_DELTA", "uint32_t", [int(s * lforatio) for s in FM6_LFO_SOURCE], 8)
     # msfa note osc_freq: the DETUNE step of note mn, Q24 log2 (0.0209 * exp(-0.396 * lf) / 7 * lf, lf in octaves)

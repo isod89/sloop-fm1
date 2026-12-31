@@ -46,14 +46,15 @@ typedef struct {                                         /* coefficients (px_sym
 } px_symp_cf_t;
 
 typedef struct {
-    px_string_t s;                                       /* the main string (phys_dsp.c) */
+    px_string_base_t s;                                  /* the main string (phys_dsp.c, no dispersion line) */
     int16_t line[PX_NSYMP][PX_YLINE];                    /* the sympathetic strings, Q12 (+-8) */
     int32_t dcx, dcy, dce;                               /* the DC blocker on their input (Rings: part.cc), its
                                                           * rounding error fed back (as DcBlock) */
     uint32_t wp;
     int32_t yl;                                          /* the strings' last sum (half rate), Q12 */
-    int32_t key[6];                                      /* the inputs cf was worked out for */
+    int32_t key[5];                                      /* the inputs cf was worked out for (checked in eng_phys.c) */
     px_symp_cf_t cf;
+    uint8_t valid;
 } px_symp_t;
 
 /* the coefficients, when an input changed. f[k]: the sympathetic strings' frequencies (cycles Q32, 0 = off); brightness, damping, amount Q16 0..1 */
@@ -63,15 +64,6 @@ static __attribute__((noinline)) void px_symp_block(px_symp_t *Y, const uint32_t
     px_symp_cf_t *B = &Y->cf;
     int32_t b = px_m(brightness, 131072 - brightness, 16), dd = 16384 + px_m(damping, 47186, 16), lfd, k8;
     uint32_t k;
-    if (Y->key[0] == (int32_t)f[0] && Y->key[1] == (int32_t)f[1] && Y->key[2] == (int32_t)f[2] && Y->key[3] == brightness &&
-        Y->key[4] == damping && Y->key[5] == amount)
-        return;
-    Y->key[0] = (int32_t)f[0];
-    Y->key[1] = (int32_t)f[1];
-    Y->key[2] = (int32_t)f[2];
-    Y->key[3] = brightness;
-    Y->key[4] = damping;
-    Y->key[5] = amount;
     b = px_m(b, 131072 - b, 16);                         /* b (2 - b), twice */
     b = 32768 + (b >> 1);                                /* the FIR: 0.5 .. 1 */
     lfd = px_m(dd, 131072 - dd, 16);
@@ -135,7 +127,10 @@ static __attribute__((noinline)) void px_symp_run(px_symp_t *Y, const int32_t *i
             uint32_t t = wp + d;
             int64_t s = (int64_t)h0 * l[t & PX_YMASK] + (int64_t)h1 * l[(t + 1u) & PX_YMASK] +
                         (int64_t)h2 * l[(t + 2u) & PX_YMASK];
-            int32_t y = px_clamp((int32_t)((s + ((s >> 63) & 0xFFFFFF)) >> 24) + x[i], -32767, 32767);
+            int32_t y;
+            if (s < 0)
+                s += 0xFFFFFF;
+            y = px_clamp((int32_t)(s >> 24) + x[i], -32767, 32767);
             l[wp] = (int16_t)y;
             acc[i] += y;
             wp = (wp - 1u) & PX_YMASK;

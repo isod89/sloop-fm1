@@ -82,18 +82,12 @@ UI_SMALL static void te_play_icon(int32_t x, int32_t y, int playing)
     else
         cv_rect(x, y + 1, 12, 12, TE_G3);
 }
-UI_SMALL static uint32_t studio_hash(uint32_t h, const char *p)
-{ while (*p) h = h * 31u + (uint8_t)*p++; return h; }
 UI_SMALL static void te_lower(char *d, const char *s, uint32_t n)
 {
     uint32_t i;
     for (i = 0; i + 1u < n && s[i]; i++)
         d[i] = s[i] >= 'A' && s[i] <= 'Z' ? (char)(s[i] + 32) : s[i];
     d[i] = 0;
-}
-UI_SMALL static void te_text_c(int32_t cx, int32_t y, const char *s, uint16_t c)   /* centred on cx */
-{
-    cv_text(cx - text_w(&FONT_S, s) / 2, y, &FONT_S, s, c);
 }
 
 /* the dial strip: KNOB 1..4, label + value under each (a dial with no label: an empty column); a
@@ -102,10 +96,10 @@ UI_SMALL static void te_dials(int32_t y0, const char *const lab[4], const char *
                      uint32_t sig, uint32_t *cache)
 {
     uint32_t k;
-    sig = studio_hash(sig, ui.msg_t ? ui.msg : "");
+    sig = str_hash(sig, ui.msg_t ? ui.msg : "");
     for (k = 0; k < 4u; k++) {
-        sig = studio_hash(sig * 7u + (uint32_t)ratio[k] + (ui.hot_t && ui.hot_col == k) * 5003u, lab[k]);
-        sig = studio_hash(sig, val[k]);
+        sig = str_hash(sig * 7u + (uint32_t)ratio[k] + (ui.hot_t && ui.hot_col == k) * 5003u, lab[k]);
+        sig = str_hash(sig, val[k]);
     }
     if (!ui.force && sig == *cache)
         return;
@@ -113,7 +107,7 @@ UI_SMALL static void te_dials(int32_t y0, const char *const lab[4], const char *
     cv_begin(240, ui.msg_t ? 240u - (uint32_t)y0 : 40u, C_BLACK);
     if (ui.msg_t) {                                     /* a message: a white bar */
         cv_rect(0, 10, 240, 32, C_WHITE);
-        cv_text((240 - text_w(&FONT_S, ui.msg)) / 2, 18, &FONT_S, ui.msg, C_BLACK);
+        te_text_c(120, 18, ui.msg, C_BLACK);
         cv_blit(0, (uint32_t)y0);
         return;
     }
@@ -182,9 +176,9 @@ UI_SMALL static void te_header(const char *title, uint16_t tc, uint32_t *cache, 
 {
     char b[12];
     uint32_t beat = clk_beat, k, playing = song.playing;
-    uint32_t sig = studio_hash((uint32_t)song.g[G_BPM] * 7u + playing * 3u + (song.rec != 0) * 1999u +
-                               (playing ? beat * 131u + TSEL->seq_idx * 7919u : 0u) + (uint32_t)song.g[G_CLOCK] * 77u +
-                               arrangement_enabled * 5u + (ui.bpm_t != 0) * 104729u + song.solo * 37u, title);
+    uint32_t sig = str_hash((uint32_t)song.g[G_BPM] * 7u + playing * 3u + (song.rec != 0) * 1999u +
+                            (playing ? beat * 131u + TSEL->seq_idx * 7919u : 0u) + (uint32_t)song.g[G_CLOCK] * 77u +
+                            arrangement_enabled * 5u + (ui.bpm_t != 0) * 104729u + song.solo * 37u, title);
     sig = sig * 31u + tc;
     sig = sig * 31u + (uint32_t)(sect + 1) * 211u;    /* (2.7.2) the section A..D badge */
     if (!ui.force && sig == *cache)
@@ -218,7 +212,7 @@ UI_SMALL static void te_header(const char *title, uint16_t tc, uint32_t *cache, 
             cv_text(bx + 4, 5, &FONT_S, sb, C_BLACK);
         }
         if (song.solo)
-            cv_text(236 - text_w(&FONT_S, "solo"), 22, &FONT_S, "solo", C_WHITE);
+            cv_text_r(236, 22, &FONT_S, "solo", C_WHITE);
     }
     cv_rect(0, 39, 240, 1, TE_G1);
     cv_blit(0, 0);
@@ -231,7 +225,7 @@ UI_SMALL static void swing_str(char *b, int32_t v)            /* 0 straight .. 1
     fmt_int(b, clamp(v, 0, 100));
 }
 
-UI_SMALL static void studio_tracks_draw(void)
+UI_NOINLINE static void studio_tracks_draw(void)
 {
     static uint32_t head, rows[NTRK], footer;
     uint32_t i, j;
@@ -253,8 +247,8 @@ UI_SMALL static void studio_tracks_draw(void)
             te_lower(e, ENGINES[t->eng_req % NENGINES]->name, sizeof e);
         }
         b[13] = 0;
-        h = studio_hash(selected + level * 7u + silent * 997u + rec * 1999u + solo * 4999u + len * 37u +
-                        song.playing * 7u + pos * 71u + bank * 13u, b);
+        h = str_hash(selected + level * 7u + silent * 997u + rec * 1999u + solo * 4999u + len * 37u +
+                     song.playing * 7u + pos * 71u + bank * 13u, b);
         for (j = 0; j < len; j++) h = h * 31u + (uint32_t)trk_step_on(t, j);
         if (!ui.force && h == rows[i]) continue;
         rows[i] = h;
@@ -322,7 +316,9 @@ UI_SMALL static void studio_tracks_draw(void)
 
 /* ---------------------------------------------------------------- DRUMS --- */
 static const char *const LV_NAME[4] = {"norm", "ghost", "soft", "hard"};
-UI_SMALL static uint32_t lvl_rank(uint32_t lvl);                 /* (below) ghost 0, soft 1, norm 2, hard 3 */
+/* the level order of the knobs: ghost < soft < norm < hard (LV_NORM=0, LV_GHOST=1, LV_SOFT=2, LV_HARD=3) */
+static const uint8_t LV_UP[4] = {LV_GHOST, LV_SOFT, LV_NORM, LV_HARD};
+static const uint8_t LV_RANK[4] = {2, 0, 1, 3};
 UI_SMALL static uint16_t lvl_col(uint32_t lvl)                   /* a hit's colour by its level */
 {
     return lvl == LV_GHOST ? TE_DIM[3] : lvl == LV_SOFT ? TE_MID[3] : lvl == LV_HARD ? C_WHITE : TE_DRUM;
@@ -330,7 +326,7 @@ UI_SMALL static uint16_t lvl_col(uint32_t lvl)                   /* a hit's colo
 static uint16_t pad_lit[DRUM_LANES];                   /* pads and key LEDs: frames left lit */
 static uint8_t key_lit[27];                             /* menu NOTES, a synth track: frames its key stays lit */
 static uint8_t key_lit_trk = 0xFF;                      /* (the track key_lit is for) */
-UI_SMALL static void pads_tick(void)                             /* once a frame: the hits since the last one */
+UI_NOINLINE static void pads_tick(void)                             /* once a frame: the hits since the last one */
 {
     uint32_t i, hits, n[NPART][4], k, w;
     fm1_irq_off();
@@ -363,7 +359,7 @@ UI_SMALL static void pads_tick(void)                             /* once a frame
         }
 }
 
-UI_SMALL static void drum_screen_draw(void)
+UI_NOINLINE static void drum_screen_draw(void)
 {
     static uint32_t head, title_sig, body_sig, footer;
     uint32_t i, j, len = (uint32_t)clamp(TDRUM->p[P_SLEN], 1, 64), kit = drum_kit(), sig, bank;
@@ -389,7 +385,7 @@ UI_SMALL static void drum_screen_draw(void)
         cv_begin(240, 44, C_BLACK);
         cv_rect(2, 4, 34, 34, TE_DRUM);
         fmt_int(b, (int32_t)kit + 1);
-        cv_text(19 - text_w(&FONT_S, b) / 2, 13, &FONT_S, b, C_BLACK);
+        te_text_c(19, 13, b, C_BLACK);
         cv_text(44, 6, &FONT_L, DRUM_KIT_NAMES[kit], C_WHITE);
         cv_text(194, 1, &FONT_S, "grid", drum_page == 0 ? C_WHITE : TE_G3);
         cv_text(194, 15, &FONT_S, "kit", drum_page == 1 ? C_WHITE : TE_G3);
@@ -443,8 +439,7 @@ UI_SMALL static void drum_screen_draw(void)
                 str_cpy(r, dstep_has(s, drum_lane) ? "x1" : "--", 4);
                 if (dstep_has(s, drum_lane))
                     r[1] = (char)('1' + dstep_rat(s, drum_lane));
-                fmt_int(nu, m);
-                if (m > 0) { nu[0] = '+'; fmt_int(nu + 1, m); }
+                fmt_signed(nu, m);
                 sheet_bar(84, DSHEET_N, val, ui.sheet - 1u, TE_DIM[3]);
             }
         } else {                                       /* KIT: 16 pads, lit on each hit; SOUND (2.7): the one KNOB 1 picks
@@ -452,10 +447,8 @@ UI_SMALL static void drum_screen_draw(void)
             for (i = 0; i < DRUM_LANES; i++) {
                 int32_t x = 2 + (int32_t)(i % 4u) * 60, y = (int32_t)(i / 4u) * 25;
                 cv_rect(x, y, 56, 23, pad_lit[i] ? TE_DRUM : TE_G1);
-                if (drum_page == 2u && i == drum_lane) {
-                    cv_rect(x, y, 56, 1, C_WHITE), cv_rect(x, y + 22, 56, 1, C_WHITE);
-                    cv_rect(x, y, 1, 23, C_WHITE), cv_rect(x + 55, y, 1, 23, C_WHITE);
-                }
+                if (drum_page == 2u && i == drum_lane)
+                    cv_frame(x, y, 56, 23, C_WHITE);
                 if (drum_page == 2u && (drum_tune[i] || drum_dec[i]))
                     cv_rect(x + 3, y + 3, 4, 4, TE_DRUM);
                 te_text_c(x + 28, y + 4, LANE_SHORT[i], pad_lit[i] ? C_BLACK : i == drum_lane ? C_WHITE : TE_G3);
@@ -478,15 +471,13 @@ UI_SMALL static void drum_screen_draw(void)
             ratio[0] = (int32_t)drum_lane * 1000 / (DRUM_LANES - 1);
             ratio[1] = (int32_t)drum_cursor * 1000 / (int32_t)(len > 1u ? len - 1u : 1u);
             ratio[2] = v[2][0] == 'o' ? 1000 : 0;
-            ratio[3] = dstep_has(s, drum_lane) ? (int32_t)lvl_rank(dstep_lvl(s, drum_lane)) * 333 : 0;   /* ghost left ..
+            ratio[3] = dstep_has(s, drum_lane) ? (int32_t)LV_RANK[dstep_lvl(s, drum_lane) & 3u] * 333 : 0;   /* ghost left ..
                                                                      * hard right (2.5: it followed the stored order) */
             te_dials(184, LG, val, ratio, 1u, &footer);
         } else if (drum_page == 2u) {                  /* SOUND (2.7): the sound, its TUNE and DECAY, the drums' level */
             str_cpy(v[0], LANE_SHORT[drum_lane], 8);
-            fmt_int(v[1], drum_tune[drum_lane]);
-            if (drum_tune[drum_lane] > 0) { v[1][0] = '+'; fmt_int(v[1] + 1, drum_tune[drum_lane]); }
-            fmt_int(v[2], drum_dec[drum_lane]);
-            if (drum_dec[drum_lane] > 0) { v[2][0] = '+'; fmt_int(v[2] + 1, drum_dec[drum_lane]); }
+            fmt_signed(v[1], drum_tune[drum_lane]);
+            fmt_signed(v[2], drum_dec[drum_lane]);
             fmt_int(v[3], song.g[G_DRLVL] * 100 / 127);
             ratio[0] = (int32_t)drum_lane * 1000 / (DRUM_LANES - 1);
             ratio[1] = (drum_tune[drum_lane] - DRUM_TUNE_MIN) * 1000 / (DRUM_TUNE_MAX - DRUM_TUNE_MIN);
@@ -506,10 +497,6 @@ UI_SMALL static void drum_screen_draw(void)
         }
     }
 }
-
-/* the level order of the knobs: ghost < soft < norm < hard */
-static const uint8_t LV_UP[4] = {LV_GHOST, LV_SOFT, LV_NORM, LV_HARD};
-UI_SMALL static uint32_t lvl_rank(uint32_t lvl) { return lvl == LV_GHOST ? 0u : lvl == LV_SOFT ? 1u : lvl == LV_NORM ? 2u : 3u; }
 
 /* the GRID page shown, no layer held: its keys are steps (seq.c kb_grid) */
 UI_SMALL static int grid_keys_on(void) { return on_drum_page() && !drum_page && song.sel == TRK_DRUM && !ui.menu && !ui.sheet; }
@@ -714,7 +701,7 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
                     if (s > 0) dstep_set(st, drum_lane, LV_NORM, 0);
                     else dstep_clr(st, drum_lane);
                 } else if (dstep_has(st, drum_lane)) {
-                    uint32_t r = (uint32_t)clamp((int32_t)lvl_rank(dstep_lvl(st, drum_lane)) + (s > 0 ? 1 : -1), 0, 3);
+                    uint32_t r = (uint32_t)clamp((int32_t)LV_RANK[dstep_lvl(st, drum_lane) & 3u] + (s > 0 ? 1 : -1), 0, 3);
                     dstep_set(st, drum_lane, LV_UP[r], dstep_rat(st, drum_lane));
                 }
                 fm1_irq_on();
@@ -747,21 +734,6 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
 }
 
 /* ---------------------------------------------------------------- REC --- */
-/* a big seven-segment digit, TE style: w x h, segments t thick */
-UI_SMALL static void te_digit(int32_t x, int32_t y, int32_t w, int32_t h, int32_t t, uint32_t d, uint16_t c)
-{
-    static const uint8_t SEG[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};   /* gfedcba */
-    uint32_t m = SEG[d % 10u];
-    int32_t hh = h / 2;
-    if (m & 0x01) cv_rect(x + t, y, w - 2 * t, t, c);                       /* a */
-    if (m & 0x02) cv_rect(x + w - t, y + t, t, hh - t, c);                  /* b */
-    if (m & 0x04) cv_rect(x + w - t, y + hh, t, hh - t, c);                 /* c */
-    if (m & 0x08) cv_rect(x + t, y + h - t, w - 2 * t, t, c);               /* d */
-    if (m & 0x10) cv_rect(x, y + hh, t, hh - t, c);                         /* e */
-    if (m & 0x20) cv_rect(x, y + t, t, hh - t, c);                          /* f */
-    if (m & 0x40) cv_rect(x + t, y + hh - t / 2, w - 2 * t, t, c);          /* g */
-}
-
 static uint8_t rec_shown;
 /* the four tracks, compact, from y0: the one that records is framed in red */
 UI_SMALL static void rec_rows(uint32_t rt, uint32_t take, uint32_t y0, uint32_t *cache)
@@ -771,7 +743,7 @@ UI_SMALL static void rec_rows(uint32_t rt, uint32_t take, uint32_t y0, uint32_t 
         char b[16];
         if (i == TRK_DRUM) str_cpy(b, DRUM_KIT_NAMES[drum_kit()], sizeof b);
         else trk_short_name(i, b);
-        sig = studio_hash(sig, b) + (uint32_t)trk[i].p[P_SLEN] * 31u;
+        sig = str_hash(sig, b) + (uint32_t)trk[i].p[P_SLEN] * 31u;
         for (j = 0; j < NSTEP; j++) sig = sig * 3u + (uint32_t)trk_step_on(&trk[i], j);
     }
     if (!ui.force && sig == *cache)
@@ -783,7 +755,7 @@ UI_SMALL static void rec_rows(uint32_t rt, uint32_t take, uint32_t y0, uint32_t 
         uint32_t len = (uint32_t)clamp(t->p[P_SLEN], 1, 64), armed = i == rt;
         int32_t y = (int32_t)i * 19;
         char b[16];
-        if (armed) cv_rect(0, y, 240, 18, TE_RED), cv_rect(1, y + 1, 238, 16, C_BLACK);
+        if (armed) cv_frame(0, y, 240, 18, TE_RED);
         cv_rect(4, y + 3, 12, 12, armed ? TE_COL[i] : TE_DIM[i]);
         if (i == TRK_DRUM) str_cpy(b, DRUM_KIT_NAMES[drum_kit()], sizeof b);
         else trk_short_name(i, b);
@@ -803,7 +775,7 @@ UI_SMALL static void rec_rows(uint32_t rt, uint32_t take, uint32_t y0, uint32_t 
  * (seq.c). Armed, the dials say how it records: KNOB 1 MODE free / tempo (an empty project),
  * KNOB 2 LENGTH (1, 2 or 4 bars), KNOB 3 START note / count, KNOB 4 QUANT on / off (2.7) (ui_input.c rec_knobs). The four tracks
  * stay in view; the REC LED blinks while armed, is lit during the take. */
-UI_SMALL static void rec_screen_draw(void)
+UI_NOINLINE static void rec_screen_draw(void)
 {
     static uint32_t head, body, rows, foot, dials;
     static uint8_t layout;
@@ -828,8 +800,8 @@ UI_SMALL static void rec_screen_draw(void)
             cv_begin(240, 106, C_BLACK);
             te_disc(18, 30, 9, blink ? TE_RED : TE_DIM[3]);
             if (n >= 10u)
-                te_digit(36, 4, 32, 56, 7, n / 10u, C_WHITE);
-            te_digit(76, 4, 32, 56, 7, n % 10u, C_WHITE);
+                draw_seg7(36, 4, 32, 56, 7, (int)(n / 10u), C_WHITE, SEG7_SKIP);
+            draw_seg7(76, 4, 32, 56, 7, (int)(n % 10u), C_WHITE, SEG7_SKIP);
             cv_text(112, 44, &FONT_S, "s", TE_G3);
             cv_rect(132, 6, 1, 54, TE_G1);
             if (bars) {
@@ -850,7 +822,7 @@ UI_SMALL static void rec_screen_draw(void)
             foot = 1u;
             cv_begin(240, 16, C_BLACK);
             cv_text(4, 0, &FONT_S, "rec: close", TE_G3);
-            cv_text(236 - text_w(&FONT_S, "play: drop"), 0, &FONT_S, "play: drop", TE_G3);
+            cv_text_r(236, 0, &FONT_S, "play: drop", TE_G3);
             cv_blit(0, 224);
         }
         return;
@@ -867,7 +839,7 @@ UI_SMALL static void rec_screen_draw(void)
         body = sig;
         cv_begin(240, 64, C_BLACK);
         if (count) {                                    /* the count-in: 4, 3, 2, 1 */
-            te_digit(96, 4, 30, 54, 6, 4u - (ci_beat > 3u ? 3u : ci_beat), C_WHITE);
+            draw_seg7(96, 4, 30, 54, 6, (int)(4u - (ci_beat > 3u ? 3u : ci_beat)), C_WHITE, SEG7_SKIP);
             te_disc(60, 31, 12, TE_RED);
             cv_text(144, 14, &FONT_S, "count-in", TE_G4);
             cv_text(144, 34, &FONT_S, "rec: cancel", TE_G3);
@@ -893,10 +865,10 @@ UI_SMALL static void rec_screen_draw(void)
         str_cpy(v[0], rec_tempo ? "tempo" : "free", sizeof v[0]);
         if (len % 16u == 0u) {
             fmt_int(v[1], (int32_t)(len / 16u));
-            str_cpy(v[1] + str_len(v[1]), len == 16u ? " bar" : " bars", 6);
+            str_cat(v[1], len == 16u ? " bar" : " bars", sizeof v[1]);
         } else {
             fmt_int(v[1], (int32_t)len);
-            str_cpy(v[1] + str_len(v[1]), " st", 4);
+            str_cat(v[1], " st", sizeof v[1]);
         }
         str_cpy(v[2], rec_count ? "count" : "note", sizeof v[2]);
         ratio[0] = rec_tempo ? 1000 : 0;

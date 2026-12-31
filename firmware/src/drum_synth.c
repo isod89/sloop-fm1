@@ -33,15 +33,19 @@ typedef struct {
 } dsnd_t;
 #define DS_LANES 16              /* kick snare clap hat open-hat tom-lo tom-hi crash ride shaker conga
                                   * rim cowbell clave kick-2 snare-2 */
+#ifndef UI_SMALL                 /* (2.7) compiled for size: not the audio path (gfx.c UI_SMALL); the host tests: nothing */
+#define UI_SMALL
+#endif
 typedef struct {
-    const char *name, *style;
+    const char *name;
+    const char *style;
     uint8_t crush;               /* low nibble: bits dropped, high nibble: sample-and-hold - 1 */
     dsnd_t s[DS_LANES];
 } dkit_t;
 #include "felucca_drumkits.h"    /* DS_KITS[], DS_NKITS (tools/gen_drumkits.py) */
 
 /* GM note -> synth lane and a pitch offset in semitones */
-static const struct { uint8_t lane; int8_t semi; } DS_MAP[128 - 35] = {
+static const struct { uint8_t lane; int8_t semi; } DS_MAP[83 - 35] = {
     /* 35 */ {14, 0}, {0, 0}, {11, 0}, {1, 0}, {2, 0}, {15, 0}, {5, -3}, {3, 0}, {5, 0}, {3, -1},
     /* 45 */ {5, 3}, {4, 0}, {6, -3}, {6, 0}, {7, 0}, {6, 3}, {8, 0}, {7, 3}, {8, 6}, {9, 4},
     /* 55 */ {7, 5}, {12, 0}, {7, 1}, {9, -5}, {8, 1}, {10, 9}, {10, 6}, {10, 3}, {10, 0}, {10, -5},
@@ -86,7 +90,7 @@ typedef struct {
 } dsv_t;
 
 /* per-sample DECAY_K (Q16) -> per-block (CTL = 32 samples) by squaring five times */
-static uint32_t ds_k32(uint32_t idx)
+static __attribute__((noinline)) uint32_t ds_k32(uint32_t idx)
 {
     uint32_t k = DECAY_K[idx & 127u], i;
     for (i = 0; i < 5u; i++)
@@ -98,8 +102,15 @@ static int32_t ds_onepole(uint32_t cut)                 /* CUTOFF_HZ index -> a 
     uint32_t g = SVF_G[cut & 127u];
     return (int32_t)((g << 15) / (4096u + g));
 }
-static uint32_t ds_inc(int32_t p16) { return pitch_inc(clamp(p16, 0, 127 * 16 + 15)); }
-static uint16_t ds_blocks(uint32_t units2ms) { return (uint16_t)(units2ms * 2u * FS / 1000u / CTL); }
+static __attribute__((noinline)) uint32_t ds_inc(int32_t p16) { return pitch_inc((uint32_t)clamp(p16, 0, 127 * 16 + 15)); }
+static uint16_t ds_blocks(uint32_t units2ms)
+{
+#if FS == 44100 && CTL == 32
+    return (uint16_t)((units2ms * 180634u) >> 16);
+#else
+    return (uint16_t)(units2ms * 2u * FS / 1000u / CTL);
+#endif
+}
 
 /* the filter's coefficients for this block: the cutoff plus the envelope's share */
 static void ds_filter(dsv_t *s)
@@ -163,30 +174,34 @@ static void ds_on(dsv_t *s, const dsnd_t *snd, uint32_t crush, uint32_t note, ui
     s->fk = 8192 - (int32_t)(d->flt >> 3) * 245;        /* damping 2.0 .. ~0.15 (Q12), as tsvf_coef */
     /* softer hits are darker: about an octave from the hardest to a ghost note */
     s->cut = ((int32_t)d->fcut << 8) + ((int32_t)vel - 110) * 40;
-    s->ahp = d->hpf ? ds_onepole(d->hpf) : 0;
-    if (!d->wave && tune16) {                           /* (2.7.2) a tone-less sound (closed hat, shaker, clap): TUNE
+    {
+        uint32_t hpf = d->hpf;
+        if (!d->wave && tune16) {                       /* (2.7.2) a tone-less sound (closed hat, shaker, clap): TUNE
                                                          * shifts its brightness too, so it reacts like resampling a
                                                          * sample kit (~1.168 CUTOFF_HZ steps a semitone). The tonal
                                                          * sounds and the metal cymbals already track TUNE via base16. */
-        int32_t co8 = tune16 * 1197 / 64;               /* the TUNE as a CUTOFF_HZ index offset, Q8 */
-        s->cut += co8;
-        if (d->hpf)
-            s->ahp = ds_onepole((uint32_t)clamp((int32_t)d->hpf + co8 / 256, 1, 127));
+            int32_t co8 = tune16 * 1197 / 64;           /* the TUNE as a CUTOFF_HZ index offset, Q8 */
+            s->cut += co8;
+            if (hpf)
+                hpf = (uint32_t)clamp((int32_t)hpf + co8 / 256, 1, 127);
+        }
+        s->ahp = hpf ? ds_onepole(hpf) : 0;
     }
     if (s->fmode & 3u)
         ds_filter(s);
     s->rnd = (int32_t)(0x9E3779B9u ^ (note * 2654435761u) ^ rng());
     s->lfsr = 0x4001u;
-    {   /* CHIP clock: 8x that note; saturated (the top notes would wrap 32 bits: a dull noise) */
-        uint32_t ci = pitch_inc(clamp((int32_t)d->chip, 0, 127) * 16);
+    if ((d->src & 15u) == DN_CHIP) {                    /* CHIP clock: 8x that note; saturated (the top notes would wrap 32 bits: a dull noise) */
+        uint32_t ci = pitch_inc((uint32_t)clamp((int32_t)d->chip, 0, 127) * 16u);
         s->cinc = ci >= 0x20000000u ? 0xFFFFFFFFu : ci << 3;
     }
-    for (i = 0; i < 6u; i++)
-        s->minc[i] = ds_inc(s->base16 + DS_METAL[i]);
+    if ((d->src & 15u) == DN_METAL || (d->src & 15u) == DN_CYM)
+        for (i = 0; i < 6u; i++)
+            s->minc[i] = ds_inc(s->base16 + DS_METAL[i]);
 }
 
 /* one CTL block of control: the envelopes' targets at its end */
-static void ds_control(dsv_t *s)
+static __attribute__((noinline)) void ds_control(dsv_t *s)
 {
     const dsnd_t *d = s->d;
     s->amp = s->amp_to;
@@ -209,10 +224,13 @@ static void ds_control(dsv_t *s)
     else
         s->nz_to = (int32_t)(((uint32_t)s->nz * s->kn) >> 16);
     s->ck_to = (s->ck * 3) >> 3;                        /* ~1 ms: gone in a few blocks */
-    s->pe = (int32_t)(((uint32_t)s->pe * s->kpe) >> 16);
-    s->inc_to = ds_inc(s->base16 + ((s->pe * (int32_t)d->bend * 16) >> 15));
-    if ((s->fmode & 3u) && d->fenv)
-        ds_filter(s);
+    if (s->pe) {
+        s->pe = (int32_t)(((uint32_t)s->pe * s->kpe) >> 16);
+        if (d->bend)
+            s->inc_to = ds_inc(s->base16 + ((s->pe * (int32_t)d->bend * 16) >> 15));
+        if ((s->fmode & 3u) && d->fenv)
+            ds_filter(s);
+    }
 }
 
 static int ds_alive(const dsv_t *s)
@@ -223,35 +241,39 @@ static int ds_alive(const dsv_t *s)
 }
 
 /* n (<= CTL) samples of voice s into out[] (Q15-ish, peak ~ 32767); returns 0 when it ended */
-static int ds_render(dsv_t *s, int32_t *out, uint32_t n)
+static __attribute__((noinline)) int ds_render(dsv_t *__restrict s, int32_t *__restrict out, uint32_t n)
 {
-    const dsnd_t *d = s->d;
+    const dsnd_t *__restrict d = s->d;
     uint32_t i, src = d->src & 15u, wave = d->wave, fmode = s->fmode & 3u, fall = s->fmode & DF_ALL;
     /* (2.6, a whistle on the kicks) the levels glide to their targets exactly: a0 + r (i + 1) / CTL. A step of
      * r >> CTL_LOG2 a sample fell up to CTL - 1 short and jumped the rest at every block: a click 1378 times a
      * second under the kick's long sine (tones at 1.4 / 2.8 kHz). The pitch keeps its step (a frequency, no jump) */
-    int32_t a0 = s->amp, ra = s->amp_to - s->amp, z0 = s->nz, rn = s->nz_to - s->nz, c0 = s->ck, rc = s->ck_to - s->ck;
+    int32_t ra = s->amp_to - s->amp, rn = s->nz_to - s->nz, rc = s->ck_to - s->ck;
+    int32_t A = s->amp * CTL, Z = s->nz * CTL, C = s->ck * CTL;
     int32_t di = (int32_t)(s->inc_to - s->inc) >> CTL_LOG2;
     int32_t a = s->amp, z = s->nz, c = s->ck, inc = (int32_t)s->inc;
     int32_t drive = 16 + d->drive, bits = s->crush & 15, hold = (s->crush >> 4) + 1;
     int32_t t2l = (int32_t)d->t2lev * 258;
+    uint32_t ph = s->ph;
+    int32_t f1 = s->f1, f2 = s->f2, hp1 = s->hp1, hp2 = s->hp2, rnd = s->rnd, cprev = s->cprev;
+    int32_t gain = s->gain, lg = s->lg, ahp = s->ahp, a1 = s->a1, a2 = s->a2, a3 = s->a3, fk = s->fk;
     for (i = 0; i < n; i++) {
         int32_t tone = 0, nz = 0, x;
         if (wave) {
             switch (wave) {
-            case DW_SINE: tone = sine_i(s->ph); break;
-            case DW_TRI: tone = osc_tri(s->ph); break;
-            case DW_SQUARE: tone = (int32_t)s->ph < 0 ? -24000 : 24000; break;
+            case DW_SINE: tone = sine_i(ph); break;
+            case DW_TRI: tone = osc_tri(ph); break;
+            case DW_SQUARE: tone = (int32_t)ph < 0 ? -24000 : 24000; break;
             case DW_FM:                                 /* ratio 1.41: metallic, index follows the tone */
-                tone = sine_i(s->ph + ((uint32_t)(sine_i(s->ph2) * a) << 1));
+                tone = sine_i(ph + ((uint32_t)(sine_i(s->ph2) * a) << 1));
                 s->ph2 += (uint32_t)inc + ((uint32_t)inc >> 2) + ((uint32_t)inc >> 3) + ((uint32_t)inc >> 5);
                 break;
             default:                                    /* BELL: two squares */
-                tone = ((int32_t)s->ph < 0 ? -12000 : 12000) + ((int32_t)s->ph2 < 0 ? -12000 : 12000);
+                tone = ((int32_t)ph < 0 ? -12000 : 12000) + ((int32_t)s->ph2 < 0 ? -12000 : 12000);
                 s->ph2 += (uint32_t)inc + ((uint32_t)inc >> 1) - ((uint32_t)inc >> 6);
                 break;
             }
-            s->ph += (uint32_t)inc;
+            ph += (uint32_t)inc;
             tone = mulq15(tone, a);
             if (d->t2) {                                /* the second mode: a sine, decaying twice as fast */
                 s->ph3 += ((uint32_t)inc >> 5) * d->t2;
@@ -260,7 +282,7 @@ static int ds_render(dsv_t *s, int32_t *out, uint32_t n)
         }
         if (src) {
             if (src == DN_WHITE) {
-                nz = (int32_t)noise32(&s->rnd) >> 17;
+                nz = (int32_t)noise32(&rnd) >> 17;
             } else if (src == DN_CHIP) {
                 s->cacc += s->cinc;
                 if (s->cacc < s->cinc) {                /* wrapped: clock the LFSR */
@@ -278,33 +300,33 @@ static int ds_render(dsv_t *s, int32_t *out, uint32_t n)
                 nz = (int32_t)(((s->mph[0] >> 31) + (s->mph[1] >> 31) + (s->mph[2] >> 31) +
                                 (s->mph[3] >> 31) + (s->mph[4] >> 31) + (s->mph[5] >> 31)) * 9600u) - 28800;
                 if (src == DN_CYM)
-                    nz += (int32_t)noise32(&s->rnd) >> 18;
+                    nz += (int32_t)noise32(&rnd) >> 18;
             }
             if (wave == DW_BELL)
                 nz += tone, tone = 0;
-            if (s->ahp) {                               /* two one-pole high-passes: 12 dB / oct */
-                s->hp1 += mulq15(nz - s->hp1, s->ahp);
-                nz -= s->hp1;
-                s->hp2 += mulq15(nz - s->hp2, s->ahp);
-                nz -= s->hp2;
+            if (ahp) {                                  /* two one-pole high-passes: 12 dB / oct */
+                hp1 += mulq15(nz - hp1, ahp);
+                nz -= hp1;
+                hp2 += mulq15(nz - hp2, ahp);
+                nz -= hp2;
             }
             nz = mulq15(nz, z);
             if (d->src & DN_CLAP)
                 nz <<= 1;                               /* band-passed: as loud as the others */
         }
         if (c) {                                        /* the click: differentiated noise, bright */
-            int32_t w = (int32_t)noise32(&s->rnd) >> 17;
-            nz += mulq15(w - s->cprev, c);
-            s->cprev = w;
+            int32_t w = (int32_t)noise32(&rnd) >> 17;
+            nz += mulq15(w - cprev, c);
+            cprev = w;
         }
         x = fall ? tone + nz : nz;
         if (fmode) {                                    /* SVF (dsp.c tsvf_lp), with the BP / HP outs */
-            int32_t v3 = x - s->f2;
-            int32_t v1 = (s->a1 * s->f1 + s->a2 * v3) >> 13;
-            int32_t v2 = s->f2 + ((s->a2 * s->f1 + s->a3 * v3) >> 13);
-            s->f1 = clamp(2 * v1 - s->f1, -150000, 150000);
-            s->f2 = clamp(2 * v2 - s->f2, -150000, 150000);
-            x = fmode == DF_LP ? v2 : fmode == DF_BP ? v1 : x - ((s->fk * v1) >> 12) - v2;
+            int32_t v3 = x - f2;
+            int32_t v1 = (a1 * f1 + a2 * v3) >> 13;
+            int32_t v2 = f2 + ((a2 * f1 + a3 * v3) >> 13);
+            f1 = clamp(2 * v1 - f1, -150000, 150000);
+            f2 = clamp(2 * v2 - f2, -150000, 150000);
+            x = fmode == DF_LP ? v2 : fmode == DF_BP ? v1 : x - ((fk * v1) >> 12) - v2;
         }
         x += fall ? 0 : tone;
         if (d->drive)
@@ -316,12 +338,19 @@ static int ds_render(dsv_t *s, int32_t *out, uint32_t n)
             }
             x = s->held;
         }
-        out[i] = ((mulq15(x, s->gain) >> 2) * s->lg) >> 8;
-        a = a0 + ((ra * (int32_t)(i + 1u)) >> CTL_LOG2);   /* (|r| < 2^17: no overflow) */
-        z = z0 + ((rn * (int32_t)(i + 1u)) >> CTL_LOG2);
-        c = c0 + ((rc * (int32_t)(i + 1u)) >> CTL_LOG2);
+        out[i] = ((mulq15(x, gain) >> 2) * lg) >> 8;
+        A += ra; a = A >> CTL_LOG2;
+        Z += rn; z = Z >> CTL_LOG2;
+        C += rc; c = C >> CTL_LOG2;
         inc += di;
     }
+    s->ph = ph;
+    s->f1 = f1;
+    s->f2 = f2;
+    s->hp1 = hp1;
+    s->hp2 = hp2;
+    s->rnd = rnd;
+    s->cprev = cprev;
     s->t += n;
     ds_control(s);
     return ds_alive(s);
@@ -350,7 +379,7 @@ static dsu_bank_t dsu;
 static volatile uint8_t dsu_dirty;                /* RAM differs from flash (an edit not stored yet) */
 static const uint8_t DSU_DEF[DSU_N] = {0, 1, 5, 12};   /* 808, 909, TRAP, TECHNO */
 
-static void dsu_from_factory(uint32_t k, uint32_t src)
+UI_SMALL static void dsu_from_factory(uint32_t k, uint32_t src)
 {
     dsu_kit_t *u = &dsu.k[k % DSU_N];
     const dkit_t *f = &DS_KITS[src % DS_NKITS];
@@ -362,7 +391,7 @@ static void dsu_from_factory(uint32_t k, uint32_t src)
     u->src = (uint8_t)(src % DS_NKITS);
     memcpy(u->s, f->s, sizeof u->s);
 }
-static void dsu_defaults(void)
+UI_SMALL static void dsu_defaults(void)
 {
     uint32_t k;
     dsu.magic = DSU_MAGIC;
@@ -372,7 +401,7 @@ static void dsu_defaults(void)
         dsu_from_factory(k, DSU_DEF[k]);
 }
 /* a sound into the ranges the voices expect (ds_on / ds_render index tables with them) */
-static void dsu_fix_sound(dsnd_t *d)
+UI_SMALL static void dsu_fix_sound(dsnd_t *d)
 {
     if (d->wave > DW_BELL) d->wave = DW_SINE;
     if ((d->src & 15u) > DN_CHIP || (d->src & ~(uint8_t)(15u | DN_CLAP))) d->src = DN_WHITE;
@@ -387,7 +416,7 @@ static void dsu_fix_sound(dsnd_t *d)
     d->fcut &= 127u; d->hpf &= 127u; d->chip &= 127u;
     if (d->drive > 127u) d->drive = 127;
 }
-static void dsu_fix_kit(dsu_kit_t *u)
+UI_SMALL static void dsu_fix_kit(dsu_kit_t *u)
 {
     uint32_t i;
     for (i = 0; i < 8u; i++)

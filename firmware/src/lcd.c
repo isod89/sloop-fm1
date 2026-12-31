@@ -10,7 +10,25 @@
 #define LCD_BAUD 4u                /* lsb/(BAUD+1): 4 = 12 MHz */
 #endif
 
-static uint8_t lcd_small[64];
+#ifndef UI_SMALL
+#if defined(__clang__)
+#define UI_SMALL __attribute__((minsize))
+#else
+#define UI_SMALL
+#endif
+#endif
+
+#ifndef CV_PX_DEFINED
+#define CV_PX_DEFINED
+#define CV_MAX (240u * 124u)      /* the graph strip is 240 x 124 */
+static union {
+    uint16_t u16[CV_MAX];
+    uint32_t u32[CV_MAX / 2u];
+} cv_buf __attribute__((section(".pool"), aligned(4)));
+#define cv_px cv_buf.u16
+#endif
+
+static uint8_t lcd_small[8];
 static uint8_t lcd_busy;           /* a lcd_data DMA may still run; CS is low */
 
 static void lcd_spin(uint32_t n)
@@ -45,7 +63,7 @@ static void lcd_data(const void *p, uint32_t n)
     lcd_busy = 1;                  /* completed by lcd_sync */
 }
 
-static void lcd_window(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+UI_SMALL static void lcd_window(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
 {
     lcd_sync();
     lcd_small[0] = (uint8_t)(x0 >> 8);
@@ -63,9 +81,7 @@ static void lcd_window(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
     lcd_cmd(0x2C);
 }
 
-static uint16_t lcd_fillbuf[240];
-
-static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
+UI_SMALL static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
 {
     uint32_t i, n, k, sw = (uint16_t)((c >> 8) | (c << 8));
     if (!w || !h || x >= 240u || y >= 240u)
@@ -75,14 +91,20 @@ static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
     if (y + h > 240u)
         h = 240u - y;
     lcd_sync();
-    k = 240u / w * w;                       /* whole rows per transfer (narrow fills: one DMA) */
-    for (i = 0; i < k; i++)
-        lcd_fillbuf[i] = (uint16_t)sw;
+    n = w * h;
+    k = n > CV_MAX ? CV_MAX : n;
+    {
+        uint32_t pair = sw | (sw << 16), pairs = k >> 1;
+        for (i = 0; i < pairs; i++)
+            cv_buf.u32[i] = pair;
+        if (k & 1u)
+            cv_px[k - 1u] = (uint16_t)sw;
+    }
     lcd_window(x, y, x + w - 1u, y + h - 1u);
-    for (n = w * h; n; n -= k) {
+    for (; n; n -= k) {
         if (k > n)
             k = n;
-        lcd_data(lcd_fillbuf, k * 2u);
+        lcd_data(cv_px, k * 2u);
     }
 }
 
@@ -108,7 +130,7 @@ static const uint8_t LCD_SEQ[] = {
     0x13, 0,                     /* NORON */
 };
 
-static void lcd_init(void)
+UI_SMALL static void lcd_init(void)
 {
     uint32_t r, x;
     fm1_lcd_hw_init();
