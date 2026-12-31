@@ -15,13 +15,20 @@ static const char *const VIS_NAME[VIS_N] = {"OSCILLOSCOPE", "SPECTRUM", "SPECTRO
 #define VIS_FFT 512u
 #define VIS_SG_W 48u                                /* spectrogram: 48 columns of 5 px, 72 rows of 3 px */
 #define VIS_SG_H 72u
-static int16_t vis_re[VIS_FFT] __attribute__((section(".pool"))), vis_im[VIS_FFT] __attribute__((section(".pool")));
-#include "scratch.h"                                /* sloop-lab: this frame's scope snapshot, in the shared scratch */
+#include "scratch.h"                                /* sloop-lab: this frame's scope snapshot & FFT in the shared scratch */
 #define vis_l (main_scratch.vis[0])
 #define vis_r (main_scratch.vis[1])
+#define vis_re (main_scratch.vis[0])                /* FFT runs in-place over vis_l (only styles 1 & 2, which never read vis_r) */
+#define vis_im (main_scratch.vis[1])
 _Static_assert(sizeof main_scratch.vis[0] == VIS_FFT * sizeof(int16_t), "the scratch holds the snapshot");
-static uint8_t vis_sg[VIS_SG_H][VIS_SG_W] __attribute__((section(".pool")));
-static uint8_t vis_lj[3][256][2];                   /* Lissajous: the last three frames' points */
+static union {
+    uint8_t sg[VIS_SG_H][VIS_SG_W];
+    uint8_t lj[3][256][2];                          /* Lissajous: the last three frames' points */
+} vis_hist;
+#define vis_sg (vis_hist.sg)
+#define vis_lj (vis_hist.lj)
+static uint8_t vis_hist_style = 0xFFu;
+static uint8_t sg_head;
 static struct {
     int32_t scale, ljscale, peak;                   /* auto-scales (smoothed peaks), this frame's peak */
     int16_t bar[32], cap[32], capv[32];             /* spectrum: bars, caps and their fall speed (0..1000) */
@@ -38,16 +45,16 @@ static struct {
 static const uint8_t VIS_EDGE[33] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 25, 29, 35,
                                      41, 49, 58, 69, 82, 98, 116, 138, 164, 195, 232};
 
-static int vis_shown(void) { return vis_on && !ui.home && !ui.menu && cur_page()->scope == SC_TRK; }
-static void vis_open(void)
+UI_SMALL static int vis_shown(void) { return vis_on && !ui.home && !ui.menu && cur_page()->scope == SC_TRK; }
+UI_SMALL static void vis_open(void)
 {
     vis_on = 1;
     vis_name_t = 30;
     ui.force = 1;
 }
-static int32_t isin(uint32_t a) { return SINE[a & 1023u]; }          /* a: 1024 a turn; Q15 */
-static int32_t icos(uint32_t a) { return SINE[(a + 256u) & 1023u]; }
-static uint16_t mix565(uint16_t a, uint16_t b, int32_t k)              /* a -> b, k 0..256 */
+UI_SMALL static int32_t isin(uint32_t a) { return SINE[a & 1023u]; }          /* a: 1024 a turn; Q15 */
+UI_SMALL static int32_t icos(uint32_t a) { return SINE[(a + 256u) & 1023u]; }
+UI_SMALL static uint16_t mix565(uint16_t a, uint16_t b, int32_t k)              /* a -> b, k 0..256 */
 {
     int32_t r = (a >> 11) + ((((b >> 11) - (a >> 11)) * k) >> 8);
     int32_t g = ((a >> 5) & 63) + (((((b >> 5) & 63) - ((a >> 5) & 63)) * k) >> 8);
@@ -55,7 +62,7 @@ static uint16_t mix565(uint16_t a, uint16_t b, int32_t k)              /* a -> b
     return (uint16_t)(r << 11 | g << 5 | bl);
 }
 /* |x| (Q15) -> 0..1000 over 48 dB (8 log2: 6 dB a step of 8) */
-static int32_t vis_lvl(int32_t a)
+UI_SMALL static int32_t vis_lvl(int32_t a)
 {
     int32_t lg = 0, v;
     if (a < 0)
@@ -69,25 +76,40 @@ static int32_t vis_lvl(int32_t a)
 }
 
 /* ---- drawing helpers (canvas coordinates; cv_oy picks the band) ---- */
-static void vis_ellipse(int32_t cx, int32_t cy, int32_t rx, int32_t ry, uint16_t c)
+UI_SMALL static void vis_ellipse(int32_t cx, int32_t cy, int32_t rx, int32_t ry, uint16_t c)
 {
-    int32_t y;
+    int32_t y, y0, y1, rx2, ry2, lim;
     if (rx < 1 || ry < 1)
         return;
-    for (y = -ry; y <= ry; y++) {
-        int32_t w = 0;
-        while (w <= rx && (w * w) * (ry * ry) + (y * y) * (rx * rx) <= (rx * rx) * (ry * ry))
+    y0 = -ry;
+    y1 = ry;
+    if (cy + y0 + cv_oy < 0)
+        y0 = -(cy + cv_oy);
+    if (cy + y1 + cv_oy >= (int32_t)cv_h)
+        y1 = (int32_t)cv_h - 1 - (cy + cv_oy);
+    if (y0 > y1)
+        return;
+    rx2 = rx * rx;
+    ry2 = ry * ry;
+    lim = rx2 * ry2;
+    for (y = y0; y <= y1; y++) {
+        int32_t w = 0, rem = lim - y * y * rx2;
+        while (w <= rx && w * w * ry2 <= rem)
             w++;
         if (w)
             cv_rect(cx - w + 1, cy + y, 2 * w - 1, 1, c);
     }
 }
-static void vis_circle(int32_t cx, int32_t cy, int32_t r, uint16_t c)  /* an outline */
+UI_SMALL static void vis_circle(int32_t cx, int32_t cy, int32_t r, uint16_t c)  /* an outline */
 {
     int32_t x = r, y = 0, e = 1 - r;
     while (x >= y) {
-        cv_pset(cx + x, cy + y, c), cv_pset(cx - x, cy + y, c), cv_pset(cx + x, cy - y, c), cv_pset(cx - x, cy - y, c);
-        cv_pset(cx + y, cy + x, c), cv_pset(cx - y, cy + x, c), cv_pset(cx + y, cy - x, c), cv_pset(cx - y, cy - x, c);
+        int32_t sx, sy;
+        for (sx = -1; sx <= 1; sx += 2)
+            for (sy = -1; sy <= 1; sy += 2) {
+                cv_pset(cx + sx * x, cy + sy * y, c);
+                cv_pset(cx + sx * y, cy + sy * x, c);
+            }
         y++;
         if (e < 0)
             e += 2 * y + 1;
@@ -95,13 +117,13 @@ static void vis_circle(int32_t cx, int32_t cy, int32_t r, uint16_t c)  /* an out
             e += 2 * (y - --x) + 1;
     }
 }
-static void vis_thick(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)   /* 2 px */
+UI_SMALL static void vis_thick(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)   /* 2 px */
 {
     cv_line(x0, y0, x1, y1, c);
     cv_line(x0, y0 + 1, x1, y1 + 1, c);
 }
 /* a polygon, points in 1/16 px (n <= 8), filled by scan lines (even-odd) inside the band */
-static void vis_poly(const int32_t *px, const int32_t *py, uint32_t n, uint16_t c)
+UI_SMALL static void vis_poly(const int32_t *px, const int32_t *py, uint32_t n, uint16_t c)
 {
     int32_t y0 = 0x7FFFFFFF, y1 = -0x7FFFFFFF, y;
     uint32_t i;
@@ -128,34 +150,19 @@ static void vis_poly(const int32_t *px, const int32_t *py, uint32_t n, uint16_t 
             cv_rect((xs[a] + 8) >> 4, y, ((xs[a + 1] + 8) >> 4) - ((xs[a] + 8) >> 4), 1, c);
     }
 }
-/* a seven-segment digit, the unlit segments faintly there (an LCD) */
-static void vis_seg(int32_t x, int32_t y, int32_t w, int32_t h, int32_t t, int ch, uint16_t c)
-{
-    static const uint8_t SEG[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};   /* gfedcba */
-    uint32_t m = ch >= 0 && ch <= 9 ? SEG[ch] : 0u;
-    int32_t hh = h / 2;
-    uint16_t off = te_gray(RGB(18, 18, 21));
-    cv_rect(x + t, y, w - 2 * t, t, m & 0x01 ? c : off);
-    cv_rect(x + w - t, y + t, t, hh - t, m & 0x02 ? c : off);
-    cv_rect(x + w - t, y + hh, t, hh - t, m & 0x04 ? c : off);
-    cv_rect(x + t, y + h - t, w - 2 * t, t, m & 0x08 ? c : off);
-    cv_rect(x, y + hh, t, hh - t, m & 0x10 ? c : off);
-    cv_rect(x, y + t, t, hh - t, m & 0x20 ? c : off);
-    cv_rect(x + t, y + hh - t / 2, w - 2 * t, t, m & 0x40 ? c : off);
-}
 
 /* ---- the frame's data ---- */
 /* beats since PLAY in 1/256 (stopped: a free count at the tempo, for what moves anyway) */
-static uint32_t vis_beat_q8(void)
+UI_SMALL static uint32_t vis_beat_q8(void)
 {
     if (song.playing)
         return clk_beat * 256u + clk_pos / (BEAT_U / 256u);
     return vs.free_q8;
 }
-static void vis_fft(void)
+UI_NOINLINE static void vis_fft(void)
 {
-    uint32_t i, j = 0, bit, len;
-    for (i = 0; i < VIS_FFT; i++) {                 /* Hann window */
+    uint32_t i, j = 0, bit, len, step = 512u;
+    for (i = 0; i < VIS_FFT; i++) {                 /* Hann window (in-place over vis_l) */
         int32_t w = (32768 - icos(i * 2u)) >> 1;
         vis_re[i] = (int16_t)((vis_l[i] * w) >> 15);
         vis_im[i] = 0;
@@ -168,11 +175,11 @@ static void vis_fft(void)
             int16_t t = vis_re[i]; vis_re[i] = vis_re[j]; vis_re[j] = t;
         }
     }
-    for (len = 2; len <= VIS_FFT; len <<= 1) {      /* radix 2, halved each stage (no overflow) */
+    for (len = 2; len <= VIS_FFT; len <<= 1, step >>= 1) {   /* radix 2, halved each stage (no overflow) */
         uint32_t half = len >> 1, k;
         for (i = 0; i < VIS_FFT; i += len)
             for (k = 0; k < half; k++) {
-                uint32_t a = i + k, b = a + half, ix = k * (1024u / len);
+                uint32_t a = i + k, b = a + half, ix = k * step;
                 int32_t wr = icos(ix), wi = -isin(ix);
                 int32_t tr = (vis_re[b] * wr - vis_im[b] * wi) >> 15, ti = (vis_re[b] * wi + vis_im[b] * wr) >> 15;
                 int32_t ar = vis_re[a], ai = vis_im[a];
@@ -184,7 +191,7 @@ static void vis_fft(void)
     }
 }
 /* the 32 bands of the last FFT, 0..1000 (60 dB under a full-scale sine) */
-static void vis_bands(int16_t *out)
+UI_NOINLINE static void vis_bands(int16_t *out)
 {
     uint32_t k, i;
     for (k = 0; k < 32u; k++) {
@@ -206,17 +213,25 @@ static void vis_bands(int16_t *out)
     }
 }
 
-static void vis_update(void)
+UI_NOINLINE static void vis_update(void)
 {
-    uint32_t i, w, hit, now = fm1_ms;
+    uint32_t i, w, hit, now = fm1_ms, st = vis_style % VIS_N;
     int32_t pk[4], mpk = 0;
-    /* the scope: the last 512 frames (left, right) */
+    if ((st == 2u || st == 3u) && st != vis_hist_style) {
+        memset(&vis_hist, 0, sizeof vis_hist);
+        sg_head = 0;
+        vis_hist_style = (uint8_t)st;
+    }
+    /* the scope: the last 512 frames (left, and right only for Lissajous) */
     w = scope_w;
     for (i = 0; i < VIS_FFT; i++) {
-        vis_l[i] = scope_buf[(w + i) & (SCOPE_N - 1u)];
-        vis_r[i] = scope_bufr[(w + i) & (SCOPE_N - 1u)];
-        if (vis_l[i] > mpk) mpk = vis_l[i];
-        if (-vis_l[i] > mpk) mpk = -vis_l[i];
+        uint32_t idx = (w + i) & (SCOPE_N - 1u);
+        int16_t s = scope_buf[idx];
+        vis_l[i] = s;
+        if (st == 3u)
+            vis_r[i] = scope_bufr[idx];
+        if (s > mpk) mpk = s;
+        if (-s > mpk) mpk = -s;
     }
     /* the tracks' peaks since the last look (as the TRACKS meters take them) and the notes that started */
     fm1_irq_off();
@@ -268,12 +283,12 @@ static void vis_update(void)
         int32_t target = mpk < 1600 ? 1600 : mpk;
         vs.scale += (target - vs.scale) / 5;
     }
-    switch (vis_style) {
+    switch (st) {
     case 1: case 2: {
         int16_t b[32];
         vis_fft();
         vis_bands(b);
-        if (vis_style == 1) {
+        if (st == 1u) {
             for (i = 0; i < 32u; i++) {
                 int32_t bar = vs.bar[i] - vs.bar[i] * 18 / 100;
                 vs.bar[i] = (int16_t)(b[i] > bar ? b[i] : bar);
@@ -285,13 +300,12 @@ static void vis_update(void)
                     vs.cap[i] = (int16_t)(vs.cap[i] > vs.capv[i] ? vs.cap[i] - vs.capv[i] : 0);
                 }
             }
-        } else {                                    /* spectrogram: the new row on top */
-            for (i = VIS_SG_H - 1u; i; i--)            /* (no memmove here: row by row, from the bottom) */
-                memcpy(vis_sg[i], vis_sg[i - 1u], VIS_SG_W);
+        } else {                                    /* spectrogram: O(1) ring row on top */
+            sg_head = sg_head ? (uint8_t)(sg_head - 1u) : (uint8_t)(VIS_SG_H - 1u);
             for (i = 0; i < VIS_SG_W; i++) {
                 uint32_t p = i * 31u * 16u / (VIS_SG_W - 1u), k = p >> 4, f = p & 15u;
                 int32_t v = k < 31u ? (b[k] * (int32_t)(16u - f) + b[k + 1u] * (int32_t)f) / 16 : b[31];
-                vis_sg[0][i] = (uint8_t)(v * 255 / 1000);
+                vis_sg[sg_head][i] = (uint8_t)(v * 255 / 1000);
             }
         }
         break;
@@ -338,7 +352,7 @@ static void vis_update(void)
 }
 
 /* ---- the styles (each draws the whole screen; called once per band) ---- */
-static void vis_scope(void)
+UI_SMALL static void vis_scope(void)
 {
     uint32_t i0 = 0, i;
     int32_t py = 0;
@@ -361,7 +375,7 @@ static void vis_scope(void)
         py = y;
     }
 }
-static void vis_spectrum(void)
+UI_SMALL static void vis_spectrum(void)
 {
     uint32_t k;
     for (k = 0; k < 32u; k++) {
@@ -371,7 +385,7 @@ static void vis_spectrum(void)
         cv_rect(x0, cy - 1, 5, 2, C_WHITE);
     }
 }
-static uint16_t vis_heat(uint32_t v)               /* 0..255: black, blue, green, yellow, white */
+UI_SMALL static uint16_t vis_heat(uint32_t v)               /* 0..255: black, blue, green, yellow, white */
 {
     static const uint16_t ST[5] = {RGB(0, 0, 0), RGB(40, 124, 255), RGB(30, 204, 112), RGB(255, 198, 24), RGB(255, 255, 255)};
     static const uint8_t AT[5] = {0, 77, 140, 204, 255};
@@ -383,23 +397,25 @@ static uint16_t vis_heat(uint32_t v)               /* 0..255: black, blue, green
         return ST[4];
     return mix565(ST[k - 1u], ST[k], (int32_t)((v - AT[k - 1u]) * 256u / (AT[k] - AT[k - 1u])));
 }
-static void vis_spectrogram(void)
+UI_SMALL static void vis_spectrogram(void)
 {
     uint32_t r, c;
     for (r = 0; r < VIS_SG_H; r++) {
         int32_t y = 24 + (int32_t)r * 3;
+        uint32_t sr;
         if (y + 3 <= -cv_oy || y >= (int32_t)cv_h - cv_oy)
             continue;
+        sr = (sg_head + r) % VIS_SG_H;
         for (c = 0; c < VIS_SG_W; c++)
-            if (vis_sg[r][c] > 8u)
-                cv_rect((int32_t)c * 5, y, 5, 3, vis_heat(vis_sg[r][c]));
+            if (vis_sg[sr][c] > 8u)
+                cv_rect((int32_t)c * 5, y, 5, 3, vis_heat(vis_sg[sr][c]));
     }
     cv_text(2, 2, &FONT_S, "40", C_DIM);
     cv_text(30, 2, &FONT_S, "200", C_DIM);
     cv_text(132, 2, &FONT_S, "1k", C_DIM);
     cv_text(196, 2, &FONT_S, "4k", C_DIM);
 }
-static void vis_lissajous(void)
+UI_SMALL static void vis_lissajous(void)
 {
     uint32_t f, i;
     static const uint16_t COLS[3] = {RGB(10, 66, 38), RGB(20, 136, 76), RGB(30, 204, 112)};
@@ -414,7 +430,7 @@ static void vis_lissajous(void)
     cv_text(6, 112, &FONT_S, "L", C_DIM);
     cv_text(226, 112, &FONT_S, "R", C_DIM);
 }
-static void vis_meters(void)
+UI_SMALL static void vis_meters(void)
 {
     uint32_t i, k;
     for (i = 0; i < 5u; i++) {
@@ -431,7 +447,7 @@ static void vis_meters(void)
         cv_text(x0 + 13, 216, &FONT_S, lab, c);
     }
 }
-static void vis_ring(void)
+UI_NOINLINE static void vis_ring(void)
 {
     int32_t k = vs.kick, r0 = 52 + k * 18 / 255, rc = r0 * 6 / 10, sc = vs.peak > vs.scale ? vs.peak : vs.scale;
     int32_t px = 0, py = 0, i;
@@ -448,7 +464,7 @@ static void vis_ring(void)
         px = x, py = y;
     }
 }
-static void vis_tape(void)
+UI_NOINLINE static void vis_tape(void)
 {
     uint32_t bq = vis_beat_q8(), s;
     int32_t prog = (int32_t)((song.playing ? clk_beat * 256u + clk_pos / (BEAT_U / 256u) : 0u) % (118u * 256u)) * 1000 /
@@ -481,20 +497,21 @@ static void vis_tape(void)
     b[5] = 0;
     cv_text(8, 24, &FONT_S, b, C_WHITE);
     fmt_int(b, song.g[G_BPM]);
-    cv_text(232 - text_w(&FONT_S, b), 24, &FONT_S, b, TE_COL[3]);
+    cv_text_r(232, 24, &FONT_S, b, TE_COL[3]);
     cv_text(8, 220, &FONT_S, "tape", C_DIM);
 }
-static void vis_lcd(void)
+UI_NOINLINE static void vis_lcd(void)
 {
     uint32_t bpm = (uint32_t)song.g[G_BPM], beat = song.playing ? clk_beat : 0u, bar = beat / 4u + 1u, k, i;
-    vis_seg(18, 30, 44, 76, 7, bpm >= 100u ? (int)(bpm / 100u) : -1, C_WHITE);
-    vis_seg(74, 30, 44, 76, 7, (int)(bpm / 10u % 10u), C_WHITE);
-    vis_seg(130, 30, 44, 76, 7, (int)(bpm % 10u), C_WHITE);
+    uint32_t off = te_gray(RGB(18, 18, 21));
+    draw_seg7(18, 30, 44, 76, 7, bpm >= 100u ? (int)(bpm / 100u) : -1, C_WHITE, off);
+    draw_seg7(74, 30, 44, 76, 7, (int)(bpm / 10u % 10u), C_WHITE, off);
+    draw_seg7(130, 30, 44, 76, 7, (int)(bpm % 10u), C_WHITE, off);
     cv_text(190, 90, &FONT_S, "bpm", C_DIM);
-    vis_seg(18, 124, 26, 46, 5, bar >= 10u ? (int)(bar / 10u % 10u) : -1, TE_COL[3]);
-    vis_seg(52, 124, 26, 46, 5, (int)(bar % 10u), TE_COL[3]);
+    draw_seg7(18, 124, 26, 46, 5, bar >= 10u ? (int)(bar / 10u % 10u) : -1, TE_COL[3], off);
+    draw_seg7(52, 124, 26, 46, 5, (int)(bar % 10u), TE_COL[3], off);
     cv_rect(88, 164, 5, 6, TE_COL[3]);
-    vis_seg(100, 124, 26, 46, 5, (int)(beat % 4u + 1u), TE_COL[3]);
+    draw_seg7(100, 124, 26, 46, 5, (int)(beat % 4u + 1u), TE_COL[3], off);
     for (k = 0; k < 4u; k++)
         vis_ellipse(154 + (int32_t)k * 22, 144, 8, 8, song.playing && beat % 4u == k ? TE_COL[3] : te_gray(RGB(40, 40, 46)));
     for (i = 0; i < 4u; i++)
@@ -502,7 +519,7 @@ static void vis_lcd(void)
             cv_rect(18 + (int32_t)k * 15, 186 + (int32_t)i * 12, 13, 9,
                     (int32_t)k < vs.lvl[i] * 14 / 1000 + (vs.lvl[i] > 0) ? TE_COL[i] : te_gray(RGB(30, 30, 34)));
 }
-static void vis_bounce(void)
+UI_SMALL static void vis_bounce(void)
 {
     uint32_t i;
     for (i = 0; i < 4u; i++) {
@@ -517,7 +534,7 @@ static void vis_bounce(void)
     }
     cv_rect(8, 212, 224, 2, C_LINE);
 }
-static void vis_orbit(void)
+UI_NOINLINE static void vis_orbit(void)
 {
     static const uint8_t RAD[4] = {42, 62, 82, 102}, PER[4] = {1, 2, 4, 8};
     uint32_t bq = vis_beat_q8(), i, k;
@@ -535,7 +552,7 @@ static void vis_orbit(void)
     }
     vis_ellipse(120, 120, rs, rs, C_WHITE);
 }
-static void vis_wires(void)
+UI_NOINLINE static void vis_wires(void)
 {
     uint32_t i, x;
     for (i = 0; i < 4u; i++) {
@@ -554,9 +571,21 @@ static void vis_wires(void)
         cv_text(10, y0 - 22, &FONT_S, lab, TE_COL[i]);
     }
 }
+UI_SMALL static void vis_rot_quad(int32_t xl0, int32_t xr0, int32_t y0, int32_t xl1, int32_t xr1, int32_t y1,
+                                  int32_t sn, int32_t cs, uint16_t c)
+{
+    const int32_t sx[4] = {xl0, xr0, xr1, xl1}, sy[4] = {y0, y0, y1, y1};
+    int32_t px[4], py[4], i;
+    for (i = 0; i < 4; i++) {
+        int32_t dx = sx[i] - 120 * 16, dy = sy[i] - 170 * 16;
+        px[i] = 120 * 16 + ((dx * cs - dy * sn) >> 15);
+        py[i] = 170 * 16 + ((dx * sn + dy * cs) >> 15);
+    }
+    vis_poly(px, py, 4, c);
+}
 /* the logo (tools/gen_logo.py at 0.86, centred on 120, 112), alive: the dial is the master, the sail's four
  * bands the tracks (growing with their level, flashing on a note), the boat rocks on the master's wave */
-static void vis_sloop(void)
+UI_NOINLINE static void vis_sloop(void)
 {
     static const int16_t BAND[4][4] = {{691, 1035, 1659, 1938}, {1118, 1462, 2006, 2285}, {1544, 1888, 2353, 2632},
                                        {1971, 2315, 2700, 2980}};   /* y0, y1, x right at y0, at y1 (1/16 px) */
@@ -564,9 +593,7 @@ static void vis_sloop(void)
     uint32_t bq = vis_beat_q8(), i;
     int32_t ang = (isin(bq) * 11) >> 15;            /* +-4 degrees (1024 a turn), a sway every four beats */
     int32_t sn = isin((uint32_t)ang), cs = icos((uint32_t)ang);
-    int32_t px[4], py[4], x, sc = vs.scale > 1600 ? vs.scale : 1600, end;
-#define ROT(X, Y, I) do { int32_t dx_ = (X) - 120 * 16, dy_ = (Y) - 170 * 16;                       \
-        px[I] = 120 * 16 + ((dx_ * cs - dy_ * sn) >> 15); py[I] = 170 * 16 + ((dx_ * sn + dy_ * cs) >> 15); } while (0)
+    int32_t x, sc = vs.scale > 1600 ? vs.scale : 1600, end;
     /* the dial: 270 degrees, lit to the master's level */
     end = vs.vu[4] * 768 / 1000;
     for (x = 0; x <= 768; x += 6) {
@@ -574,22 +601,17 @@ static void vis_sloop(void)
         vis_ellipse(120 + ((icos(a) * 99) >> 15), 112 + ((isin(a) * 99) >> 15), 5, 5, x <= end && vs.vu[4] ? C_WHITE : te_gray(RGB(40, 40, 46)));
     }
     /* the mast */
-    ROT(1443, 627, 0); ROT(1571, 627, 1); ROT(1571, 2507, 2); ROT(1443, 2507, 3);
-    vis_poly(px, py, 4, C_WHITE);
+    vis_rot_quad(1443, 1571, 627, 1443, 1571, 2507, sn, cs, C_WHITE);
     /* the sail: each band dim, then lit to its track's level */
     for (i = 0; i < 4u; i++) {
         int32_t g = 256 * (250 + 750 * vs.vu[i] / 1000) / 1000, xr0 = 1659 + (BAND[i][2] - 1659) * g / 256,
                 xr1 = 1659 + (BAND[i][3] - 1659) * g / 256;
         uint16_t col = vs.flash[i] ? mix565(TE_COL[i], C_WHITE, vs.flash[i] * 13) : TE_COL[i];
-        ROT(1659, BAND[i][0], 0); ROT(BAND[i][2], BAND[i][0], 1); ROT(BAND[i][3], BAND[i][1], 2); ROT(1659, BAND[i][1], 3);
-        vis_poly(px, py, 4, DIMC[i]);
-        ROT(1659, BAND[i][0], 0); ROT(xr0, BAND[i][0], 1); ROT(xr1, BAND[i][1], 2); ROT(1659, BAND[i][1], 3);
-        vis_poly(px, py, 4, col);
+        vis_rot_quad(1659, BAND[i][2], BAND[i][0], 1659, BAND[i][3], BAND[i][1], sn, cs, DIMC[i]);
+        vis_rot_quad(1659, xr0, BAND[i][0], 1659, xr1, BAND[i][1], sn, cs, col);
     }
     /* the hull */
-    ROT(62 * 16, 2635, 0); ROT(178 * 16, 2635, 1); ROT(170 * 16, 2811, 2); ROT(70 * 16, 2811, 3);
-    vis_poly(px, py, 4, C_WHITE);
-#undef ROT
+    vis_rot_quad(62 * 16, 178 * 16, 2635, 70 * 16, 170 * 16, 2811, sn, cs, C_WHITE);
     /* the sea: the master's wave */
     for (x = 0; x < 240; x++) {
         int32_t s = x ? (vis_l[x - 1] + 2 * vis_l[x] + vis_l[x + 1]) / 4 : vis_l[0];   /* (smoothed: a sea, not a hiss) */
@@ -600,12 +622,11 @@ static void vis_sloop(void)
 }
 
 /* the visualiser, every other frame: the update, then both bands */
-static void vis_draw(void)
+UI_NOINLINE static void vis_draw(void)
 {
     uint32_t pass;
     if (!vis_shown_last || ui.force) {
         vis_shown_last = 1;
-        lcd_fill(0, 0, 240, 240, C_BLACK);
     } else if (ui.frame & 1u) {
         return;
     }
@@ -631,10 +652,10 @@ static void vis_draw(void)
             char n[8];
             const char *s = ui.msg_t ? ui.msg : VIS_NAME[vis_style % VIS_N];
             cv_rect(0, 0, 240, 20, C_BLACK);
-            cv_text(120 - text_w(&FONT_S, s) / 2, 2, &FONT_S, s, C_WHITE);
+            te_text_c(120, 2, s, C_WHITE);
             if (!ui.msg_t) {
                 fmt_int(n, (int32_t)(vis_style % VIS_N) + 1);
-                str_cpy(n + str_len(n), "/12", 4);
+                str_cat(n, "/12", sizeof n);
                 cv_text(4, 2, &FONT_S, n, C_DIM);
             }
         }
@@ -645,7 +666,7 @@ static void vis_draw(void)
         vis_name_t--;
 }
 /* SELECT on the visualiser: the next / previous style (round) */
-static void vis_select(int32_t s)
+UI_SMALL static void vis_select(int32_t s)
 {
     vis_style = (uint8_t)((vis_style + (s > 0 ? 1u : VIS_N - 1u)) % VIS_N);
     vis_name_t = 30;

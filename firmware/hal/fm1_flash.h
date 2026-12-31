@@ -15,7 +15,13 @@
 #include "fm1_flash_id.h"            /* FL_JEDEC_OK: the flash parts the FM-1 ships with */
 
 #define RAMFN  __attribute__((section(".ram_text"), noinline, used))
+/* The loader is entirely RAM-resident (loader.ld), so it can share the SPI
+ * helpers. The XIP app must keep every flash-off path call-free. */
+#ifdef FELUCCA_LOADER
+#define RAMINL static
+#else
 #define RAMINL static inline __attribute__((always_inline))
+#endif
 
 /* XIP (0x02xxxxxx) -> RAM (0x01C0xxxx) is beyond the 23-bit call range:
  * call RAM code through a pointer the compiler cannot fold back. */
@@ -160,6 +166,7 @@ static RAMFN uint32_t fl_jedec_ram(void)                 /* FL_JEDEC_OK (fm1_fla
     return id;
 }
 
+#if FELUCCA_CDC
 static RAMFN uint32_t fl_status_ram(void)                /* SR1 | SR2 << 8 */
 {
     fl_saved_t s; uint32_t v;
@@ -168,6 +175,7 @@ static RAMFN uint32_t fl_status_ram(void)                /* SR1 | SR2 << 8 */
     fl_exit(&s);
     return v;
 }
+#endif
 
 static RAMFN int fl_erase4k_ram(uint32_t off, uint32_t *took_us)
 {

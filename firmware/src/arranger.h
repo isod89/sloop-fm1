@@ -5,6 +5,9 @@
 #ifndef FM1_ARRANGER_H
 #define FM1_ARRANGER_H
 #include <stdint.h>
+#ifndef UI_SMALL
+#define UI_SMALL
+#endif
 #define ARR_STEPS 16u
 #define ARR_SCENES 4u
 #define ARR_NONE (-1)
@@ -20,7 +23,7 @@ typedef struct {
     uint8_t running, index, bar, error;
 } arr_clock_t;
 
-static void arr_defaults(arr_config_t *c)
+UI_SMALL static void arr_defaults(arr_config_t *c)
 {
     uint32_t i;
     c->count = 4; c->loop = 0; c->reserved[0] = c->reserved[1] = 0;
@@ -29,7 +32,7 @@ static void arr_defaults(arr_config_t *c)
         c->entry[i].bars = 4;
     }
 }
-static int arr_valid(const arr_config_t *c, uint32_t ready)
+UI_SMALL static int arr_valid(const arr_config_t *c, uint32_t ready)
 {
     uint32_t i;
     if (!c->count || c->count > ARR_STEPS || c->loop > 1u) return 0;
@@ -40,7 +43,7 @@ static int arr_valid(const arr_config_t *c, uint32_t ready)
     }
     return 1;
 }
-static int arr_begin(arr_clock_t *r, const arr_config_t *c, uint32_t ready)
+UI_SMALL static int arr_begin(arr_clock_t *r, const arr_config_t *c, uint32_t ready)
 {
     r->phase = 0; r->index = 0; r->bar = 0; r->running = 0;
     r->error = (uint8_t)!arr_valid(c, ready);
@@ -48,7 +51,7 @@ static int arr_begin(arr_clock_t *r, const arr_config_t *c, uint32_t ready)
     r->running = 1;
     return c->entry[0].scene;
 }
-static int arr_next(arr_clock_t *r, const arr_config_t *c, uint32_t sample_rate)
+UI_SMALL static int arr_next(arr_clock_t *r, const arr_config_t *c, uint32_t sample_rate)
 {
     int result = ARR_NONE;
     uint32_t period = sample_rate * 240u;
@@ -67,7 +70,7 @@ static int arr_next(arr_clock_t *r, const arr_config_t *c, uint32_t sample_rate)
 }
 /* (SLOOP 2.6) a section erased: the song's steps that played it taken out, the others kept in order; none left: the
  * default song. 1 if the song changed */
-static int arr_drop_scene(arr_config_t *c, uint32_t scene)
+UI_SMALL static int arr_drop_scene(arr_config_t *c, uint32_t scene)
 {
     uint32_t i, n = 0, count = c->count > ARR_STEPS ? ARR_STEPS : c->count;
     for (i = 0; i < count; i++)
@@ -84,7 +87,7 @@ static int arr_drop_scene(arr_config_t *c, uint32_t scene)
         arr_defaults(c);
     return 1;
 }
-static void arr_elapse(arr_clock_t *r, uint32_t samples, uint32_t bpm)
+UI_SMALL static void arr_elapse(arr_clock_t *r, uint32_t samples, uint32_t bpm)
 {
     if (r->running) r->phase += samples * bpm;
 }

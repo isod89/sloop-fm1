@@ -8,6 +8,8 @@ const STAMP = "/*STAMP*/";                          // version + a hash of the f
 const CACHE = "sloop-site-" + STAMP;
 const FILES = /*FILES*/[];                          // relative to this file
 const KEEP = new Set(FILES.map((f) => new URL(f, self.location).href));
+let cacheP;
+const getCache = () => (cacheP ||= caches.open(CACHE).catch((err) => { cacheP = null; throw err; }));
 
 const key = (url) => {                              // the copy's name of a request: no query, index.html = the folder
   const u = new URL(url);
@@ -19,7 +21,7 @@ const key = (url) => {                              // the copy's name of a requ
 
 self.addEventListener("install", (e) => {
   e.waitUntil((async () => {
-    const c = await caches.open(CACHE);
+    const c = await getCache();
     await c.addAll(FILES.map((f) => new Request(f, { cache: "reload" })));   // all or nothing: never half a site
     await self.skipWaiting();
   })());
@@ -35,7 +37,7 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("fetch", (e) => {
   const req = e.request;
-  if (req.method !== "GET") return;
+  if (req.method !== "GET" || !req.url.startsWith(self.location.origin)) return;
   const k = key(req.url);
   if (!KEEP.has(k)) return;                         // not ours: the browser as usual
   e.respondWith((async () => {
@@ -44,11 +46,11 @@ self.addEventListener("fetch", (e) => {
                                                     // page's own request, mode navigate, takes no options)
       if (r.ok) {
         const copy = r.clone();
-        e.waitUntil(caches.open(CACHE).then((c) => c.put(k, copy)).catch(() => {}));
+        e.waitUntil(getCache().then((c) => c.put(k, copy)).catch(() => {}));
       }
       return r;
     } catch (err) {                                 // offline: the copy
-      const hit = await caches.match(k, { cacheName: CACHE });
+      const hit = await getCache().then((c) => c.match(k), () => null);
       if (hit) return hit;
       throw err;
     }

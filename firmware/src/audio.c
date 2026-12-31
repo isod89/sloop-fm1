@@ -27,20 +27,25 @@ static uint32_t scope_w;
 
 static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 -> 24 bit */
 {
-    uint32_t i;
+    uint32_t i, sw = scope_w;
     mix_block(out, n);
 #if FELUCCA_UAC
     uac_tap(usb_full_now ? usb_out : out, n);           /* the USB audio input: the master output, or at full level */
 #endif
-    for (i = 0; i < n; i++) {
-        if (i & 1u)
-        {
-            scope_bufr[scope_w & (SCOPE_N - 1u)] = vis_tap[2u * i + 1u];   /* (fx.c: MASTER all the way up) */
-            scope_buf[scope_w++ & (SCOPE_N - 1u)] = vis_tap[2u * i];
-        }
+    for (i = 0; i + 1u < n; i += 2u) {
+        uint32_t j = 2u * i, idx = sw++ & (SCOPE_N - 1u);
+        scope_bufr[idx] = vis_tap[j + 3u];              /* (fx.c: MASTER all the way up) */
+        scope_buf[idx] = vis_tap[j + 2u];
+        out[j] <<= OUT_SHIFT;
+        out[j + 1u] <<= OUT_SHIFT;
+        out[j + 2u] <<= OUT_SHIFT;
+        out[j + 3u] <<= OUT_SHIFT;
+    }
+    if (i < n) {
         out[2u * i] <<= OUT_SHIFT;
         out[2u * i + 1u] <<= OUT_SHIFT;
     }
+    scope_w = sw;
 }
 
 /* overload: shed_voice (voice.c) */
@@ -99,8 +104,5 @@ extern void isr_alnk0(void);
 
 static void audio_init(void)                   /* hal/fm1_audio.h */
 {
-    uint32_t i;
-    for (i = 0; i < 2u * HALF_WORDS; i++)
-        abuf[i] = 0;
     fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);
 }

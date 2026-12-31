@@ -217,7 +217,7 @@ UI_SMALL static void steps_held_edit(uint32_t knob, int32_t s)
             if (!dstep_has(d, pen_lane))
                 continue;
             if (knob == 1u)
-                lv = LV_UP[clamp((int32_t)lvl_rank(lv) + s, 0, 3)];
+                lv = LV_UP[clamp((int32_t)LV_RANK[lv & 3u] + s, 0, 3)];
             else
                 rt = (uint32_t)clamp((int32_t)rt + s, 0, 3);
             dstep_set(d, pen_lane, lv, rt);
@@ -239,7 +239,7 @@ UI_SMALL static void steps_held_edit(uint32_t knob, int32_t s)
                     continue;
                 }
                 if (knob == 1u)
-                    lv = LV_UP[clamp((int32_t)lvl_rank(lv) + s, 0, 3)];
+                    lv = LV_UP[clamp((int32_t)LV_RANK[lv & 3u] + s, 0, 3)];
                 else
                     rt = (uint32_t)clamp((int32_t)rt + s, 0, 3);
                 st->lvl = (uint8_t)((st->lvl & ~(3u << sh)) | lv << sh);
@@ -307,7 +307,7 @@ UI_SMALL static void steps_held_fill(void)
 }
 
 /* ------------------------------------------------------------- GLO --- */
-UI_SMALL static void tap_tempo(void)
+UI_NOINLINE static void tap_tempo(void)
 {
     uint32_t now = fm1_ms, i, sum = 0;
     if (ui.tap_n && now - ui.tap_ms[(ui.tap_n - 1u) & 3u] > 2000u)
@@ -476,6 +476,13 @@ UI_SMALL static void chain_sub(char *sub, uint32_t n)
     sub[k] = 0;
 }
 
+UI_SMALL static int16_t ui_adj(int16_t v, int32_t s, uint32_t role, int32_t lo, int32_t hi)
+{
+    if (role < NE)
+        s = accel(role, s, hi - lo);
+    return (int16_t)clamp((int32_t)v + s, lo, hi);
+}
+
 /* KNOB 1..4 while a layer is held: what the layer gives them (the page does not see them) */
 UI_SMALL static void layer_knobs(uint32_t layer)
 {
@@ -502,13 +509,13 @@ UI_SMALL static void layer_knobs(uint32_t layer)
         switch (layer) {
         case LY_FX:
             if (k == 0u)
-                song.g[G_FILT] = (int16_t)clamp(song.g[G_FILT] + accel(EN_K1, s, 127), -64, 63);
+                song.g[G_FILT] = ui_adj(song.g[G_FILT], s, EN_K1, -64, 63);
             else if (k == 1u)
-                song.g[G_DUST] = (int16_t)clamp(song.g[G_DUST] + accel(EN_K2, s, 127), 0, 127);
+                song.g[G_DUST] = ui_adj(song.g[G_DUST], s, EN_K2, 0, 127);
             else if (k == 2u)
-                song.g[G_DUCK] = (int16_t)clamp(song.g[G_DUCK] + accel(EN_K3, s, 127), 0, 127);
+                song.g[G_DUCK] = ui_adj(song.g[G_DUCK], s, EN_K3, 0, 127);
             else                                        /* the selected track's FILTER (2.4) */
-                t->p[P_TFLT] = (int16_t)clamp(t->p[P_TFLT] + accel(EN_K4, s, 127), -64, 63);
+                t->p[P_TFLT] = ui_adj(t->p[P_TFLT], s, EN_K4, -64, 63);
             break;
         case LY_ERASE:
             if (k == 0u)
@@ -520,7 +527,7 @@ UI_SMALL static void layer_knobs(uint32_t layer)
             break;
         case LY_ROLL:
             if (k == 0u)
-                song.g[G_ROLL] = (int16_t)clamp(song.g[G_ROLL] + s, 0, 4);
+                song.g[G_ROLL] = ui_adj(song.g[G_ROLL], s, NE, 0, 4);
             break;
         case LY_STEP:
             if (ui.step_held) {                         /* SOUND / NOTE  LEVEL  RATCHET  NUDGE */
@@ -536,11 +543,11 @@ UI_SMALL static void layer_knobs(uint32_t layer)
                     pen_n = 1;
                 }
             } else if (k == 1u) {
-                t->p[P_SDIV] = (int16_t)clamp(t->p[P_SDIV] + s, 0, (int32_t)NDIV_STEP - 1);   /* (up to 2BAR) */
+                t->p[P_SDIV] = ui_adj(t->p[P_SDIV], s, NE, 0, (int32_t)NDIV_STEP - 1);   /* (up to 2BAR) */
             } else if (k == 2u) {
-                t->p[P_SSWING] = (int16_t)clamp(t->p[P_SSWING] + accel(EN_K3, s, 100), 0, 100);
+                t->p[P_SSWING] = ui_adj(t->p[P_SSWING], s, EN_K3, 0, 100);
             } else {
-                t->p[P_SLEN] = (int16_t)clamp(t->p[P_SLEN] + accel(EN_K4, s, 63), 1, NSTEP);
+                t->p[P_SLEN] = ui_adj(t->p[P_SLEN], s, EN_K4, 1, NSTEP);
                 if ((uint32_t)ui.step_page * 16u >= trk_len(t))
                     ui.step_page = (uint8_t)((trk_len(t) - 1u) / 16u);
             }
@@ -548,22 +555,22 @@ UI_SMALL static void layer_knobs(uint32_t layer)
         case LY_SCALE:
             if (k == 0u) {
                 if (!is_drum(t))
-                    t->p[P_CHORD] = (int16_t)clamp(t->p[P_CHORD] + s, 0, 5);
+                    t->p[P_CHORD] = ui_adj(t->p[P_CHORD], s, NE, 0, 5);
             } else if (k == 1u) {
                 uint32_t i;
-                int16_t v = (int16_t)clamp(trk[0].p[P_SCALE] + s, 0, NSCALES - 1);
+                int16_t v = ui_adj(trk[0].p[P_SCALE], s, NE, 0, NSCALES - 1);
                 for (i = 0; i < NPART; i++)
                     trk[i].p[P_SCALE] = v;
             } else if (k == 2u) {
                 if (!is_drum(t))
-                    t->p[P_QUANT] = (int16_t)clamp(t->p[P_QUANT] + s, 0, 2);
+                    t->p[P_QUANT] = ui_adj(t->p[P_QUANT], s, NE, 0, 2);
             } else if (!is_drum(t)) {
-                t->p[P_TRANS] = (int16_t)clamp(t->p[P_TRANS] + s, -24, 24);
+                t->p[P_TRANS] = ui_adj(t->p[P_TRANS], s, NE, -24, 24);
             }
             break;
         case LY_MIX: {
             int16_t *lv = k == TRK_DRUM ? &song.g[G_DRLVL] : &trk[k].p[P_LEVEL];
-            *lv = (int16_t)clamp(*lv + accel(EN_K1 + k, s, 127), 0, 127);
+            *lv = ui_adj(*lv, s, EN_K1 + k, 0, 127);
             break;
         }
         default:
@@ -572,7 +579,7 @@ UI_SMALL static void layer_knobs(uint32_t layer)
     }
     if (layer == LY_FX && (s = panel_enc(EN_SELECT)) != 0) {   /* (2.7.2) SELECT: the punch-in FX fade (GLO > ... ), not the
                                                                * tempo while FX is held; shown top right (layer_screen_draw) */
-        song.g[G_FXFADE] = (int16_t)clamp(song.g[G_FXFADE] + s, 0, 15);
+        song.g[G_FXFADE] = ui_adj(song.g[G_FXFADE], s, NE, 0, 15);
         ui.layer_used = 1;
     }
 }
@@ -587,12 +594,12 @@ typedef struct {
     uint8_t cond;                /* top left: the step's fill condition (FC_FILL an "F", FC_NOFILL an "x"), 0 = none */
 } tile_t;
 
-UI_SMALL static void tiles_draw(const tile_t *tl, uint32_t *cache)
+UI_NOINLINE static void tiles_draw(const tile_t *tl, uint32_t *cache)
 {
     uint32_t r, c, sig = 7u;
     for (r = 0; r < 16u; r++)
-        sig = studio_hash(sig * 31u + tl[r].bg * 3u + tl[r].fg * 5u + tl[r].top * 7u + tl[r].marks + tl[r].tag * 11u + tl[r].cond * 13u,
-                          tl[r].lab);
+        sig = str_hash(sig * 31u + tl[r].bg * 3u + tl[r].fg * 5u + tl[r].top * 7u + tl[r].marks + tl[r].tag * 11u + tl[r].cond * 13u,
+                       tl[r].lab);
     if (!ui.force && sig == *cache)
         return;
     *cache = sig;
@@ -630,11 +637,11 @@ UI_SMALL static void tiles_draw(const tile_t *tl, uint32_t *cache)
  * tiles) with the black keys over them, between the white keys they sit between (the one after the
  * row's last white key at its right end); a held effect lit white */
 #define PT_BW 52                                        /* a black key's tile */
-UI_SMALL static void punch_tiles_draw(const tile_t *tl, uint32_t *cache)
+UI_NOINLINE static void punch_tiles_draw(const tile_t *tl, uint32_t *cache)
 {
     uint32_t r, c, i, sig = 11u;
     for (i = 0; i < PUNCH_NFX; i++)
-        sig = studio_hash(sig * 31u + tl[i].bg * 3u + tl[i].fg * 5u + tl[i].top * 7u, tl[i].lab);
+        sig = str_hash(sig * 31u + tl[i].bg * 3u + tl[i].fg * 5u + tl[i].top * 7u, tl[i].lab);
     if (!ui.force && sig == *cache)
         return;
     *cache = sig;
@@ -664,11 +671,11 @@ UI_SMALL static void punch_tiles_draw(const tile_t *tl, uint32_t *cache)
 }
 
 static char hdr_r[12] = "";                              /* (2.7.2) a value shown top right of a layer's header (FX: the fade) */
-UI_SMALL static void layer_title(const char *name, const char *sub, uint16_t col, uint32_t *cache)
+UI_NOINLINE static void layer_title(const char *name, const char *sub, uint16_t col, uint32_t *cache)
 {
     uint32_t locked = ly_lock != LY_PLAY;
-    uint32_t sig = studio_hash(studio_hash(col, name), sub) + (ui.msg_t ? studio_hash(3u, ui.msg) : 0u) + locked * 7919u +
-                   (locked ? 0u : studio_hash(104729u, hdr_r));
+    uint32_t sig = str_hash(str_hash(col, name), sub) + (ui.msg_t ? str_hash(3u, ui.msg) : 0u) + locked * 7919u +
+                   (locked ? 0u : str_hash(104729u, hdr_r));
     if (!ui.force && sig == *cache)
         return;
     *cache = sig;
@@ -680,7 +687,7 @@ UI_SMALL static void layer_title(const char *name, const char *sub, uint16_t col
         cv_rect(236 - w, 4, w, 15, C_WHITE);
         cv_text(240 - w, 4, &FONT_S, "LOCK", C_BLACK);
     } else if (hdr_r[0]) {                                /* (2.7.2) a right-aligned readout (FX: the fade), like a knob's */
-        cv_text(236 - text_w(&FONT_S, hdr_r), 4, &FONT_S, hdr_r, TE_G3);
+        cv_text_r(236, 4, &FONT_S, hdr_r, TE_G3);
     }
     cv_rect(0, 38, 240, 1, TE_G1);
     cv_blit(0, 0);
@@ -695,7 +702,7 @@ UI_SMALL static const char *lock_label(const track_t *t, uint32_t id)   /* the l
 
 static uint8_t layer_shown;                              /* the screen holds a layer (or a hold) */
 static const char *layer_sub_shown = "";                 /* the sub line last drawn (the host tests read it) */
-UI_SMALL static void layer_screen_draw(void)
+UI_NOINLINE static void layer_screen_draw(void)
 {
     static uint32_t head, tiles, foot;
     static tile_t tl[PUNCH_NFX];                        /* 16 (the punch layer: 27) */
@@ -706,7 +713,6 @@ UI_SMALL static void layer_screen_draw(void)
     track_t *t = TSEL;
     uint16_t col = TE_COL[sel & 3u];
     if (!layer_shown) {
-        lcd_fill(0, 0, 240, 240, C_BLACK);
         ui.force = 1;
         layer_shown = 1;
     }
@@ -884,17 +890,12 @@ UI_SMALL static void layer_screen_draw(void)
             str_cpy(v[2], "x1 x4", 8);
             {
                 int32_t m = t->micro[idx];
-                if (m > 0) {
-                    v[3][0] = '+';
-                    fmt_int(v[3] + 1, m);
-                } else {
-                    fmt_int(v[3], m);
-                }
+                fmt_signed(v[3], m);
                 ratio[3] = (m - MICRO_MIN) * 1000 / (MICRO_MAX - MICRO_MIN);
             }
             str_cpy(sub, "lock ", sizeof sub);          /* "lock flt +12" / "lock flt --" (PRESETS, ALGORITHM) */
-            str_cpy(sub + 5, lock_label(t, id), 8);
-            str_cpy(sub + str_len(sub), " ", 2);
+            str_cat(sub, lock_label(t, id), sizeof sub);
+            str_cat(sub, " ", sizeof sub);
             k = lock_find(t, idx, id, 0);
             if (k >= 0) {
                 const char *u;
@@ -902,7 +903,7 @@ UI_SMALL static void layer_screen_draw(void)
                 param_format(lock_desc(t, id), t->lock[k].val, b, &u);
                 te_lower(sub + str_len(sub), b, 8);
             } else {
-                str_cpy(sub + str_len(sub), "--", 3);
+                str_cat(sub, "--", sizeof sub);
             }
         } else {
             lab[1] = "div", lab[2] = "swing", lab[3] = "steps";
@@ -919,8 +920,8 @@ UI_SMALL static void layer_screen_draw(void)
         uint32_t root = (uint32_t)trk[0].p[P_ROOT] % 12u, mask = SCALE_MASK[clamp(trk[0].p[P_SCALE], 0, NSCALES - 1)];
         col = TE_COL[1];
         str_cpy(sub, "key: ", sizeof sub);
-        str_cpy(sub + 5, N_NOTE[root], 4);
-        str_cpy(sub + str_len(sub), " ", 2);
+        str_cat(sub, N_NOTE[root], sizeof sub);
+        str_cat(sub, " ", sizeof sub);
         te_lower(sub + str_len(sub), N_SCALE[clamp(trk[0].p[P_SCALE], 0, NSCALES - 1)], 8);
         for (i = 0; i < 16u; i++) {
             uint32_t k = key_of_white(i), pc = (53u + k) % 12u, in = (mask >> ((pc + 12u - root) % 12u)) & 1u;
@@ -931,9 +932,9 @@ UI_SMALL static void layer_screen_draw(void)
                     uint32_t third = m > 1u ? (uint32_t)(c[1] - c[0]) : 4u;
                     str_cpy(tl[i].lab, N_NOTE[c[0] % 12u], 8);
                     if (t->p[P_CHORD] == 5)
-                        str_cpy(tl[i].lab + str_len(tl[i].lab), "5", 2);
+                        str_cat(tl[i].lab, "5", 8);
                     else if (third == 3u)
-                        str_cpy(tl[i].lab + str_len(tl[i].lab), "m", 2);
+                        str_cat(tl[i].lab, "m", 8);
                     pc = c[0] % 12u;
                     in = 1;
                 }
@@ -999,10 +1000,10 @@ UI_SMALL static void layer_screen_draw(void)
         if (srec == 2u) {
             char b[8];
             str_cpy(sub, "rec ", sizeof sub);
-            str_cpy(sub + 4, SL[srec_e[srec_n ? srec_n - 1u : 0u].scene & 3u], 2);
-            str_cpy(sub + str_len(sub), " bar ", 6);
+            str_cat(sub, SL[srec_e[srec_n ? srec_n - 1u : 0u].scene & 3u], sizeof sub);
+            str_cat(sub, " bar ", sizeof sub);
             fmt_int(b, srec_n ? srec_e[srec_n - 1u].bars + 1 : 1);
-            str_cpy(sub + str_len(sub), b, 6);
+            str_cat(sub, b, sizeof sub);
         } else if (chain_taps >= 2u || chain_n) {
             chain_sub(sub, sizeof sub);                 /* "chain A B B C" */
         } else {
@@ -1054,7 +1055,7 @@ UI_SMALL static void layer_screen_draw(void)
 /* HOLD to confirm: a ring fills while REC (clear the track) or SAVE (save the project) is held */
 #define HOLD_CLEAR_MS 1300u                             /* after the 0.7 s that make REC a hold */
 #define HOLD_SAVE_MS 1000u
-UI_SMALL static void hold_screen_draw(void)
+UI_NOINLINE static void hold_screen_draw(void)
 {
     static uint32_t cache;
     uint32_t span = ui.hold_kind == 1u ? HOLD_CLEAR_MS : HOLD_SAVE_MS, el = fm1_ms - ui.hold_t0;

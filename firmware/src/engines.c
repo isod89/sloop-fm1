@@ -7,13 +7,15 @@
  * engine_block). The first engine to ask for it after another one gets it cleared, as at power-on. */
 static void *eng_arena_of(const track_t *t, uint32_t eng);
 static inline int32_t voice_amp(int32_t s, const vmod_t *m, uint32_t i) { return mulq15(mulq15(s, amp_at(m, i)), VOICE_FS); }
+static __attribute__((noinline)) int32_t soft_knee_hi(int32_t y, int32_t a, int32_t k)
+{
+    a = k + (softclip((a - k) * 2) >> 1);
+    return y < 0 ? -a : a;
+}
 static inline int32_t soft_knee(int32_t y, int32_t k)   /* linear up to k, then only the peaks saturate */
 {
     int32_t a = y < 0 ? -y : y;
-    if (a <= k)
-        return y;
-    a = k + (softclip((a - k) * 2) >> 1);
-    return y < 0 ? -a : a;
+    return a <= k ? y : soft_knee_hi(y, a, k);
 }
 /* (pitch_inc: felucca_tables.h, SLOOP 2.5: from the top octave) */
 /* (after Clipper 1.2) UNISON's start-phase spread (voice.c unison_spread): r (Q32: a turn of the note at pitch p16,
@@ -44,6 +46,11 @@ typedef union {
     uint32_t phys[PHYS_ARENA / 4u];      /* eng_phys.c: two SYMP slots or three small ones */
 } eng_arena_t;
 static eng_arena_t eng_arena[NPART] __attribute__((section(".pool")));
+_Static_assert(sizeof eng_arena[0].phys >= sizeof eng_arena[0].grain &&
+               sizeof eng_arena[0].phys >= sizeof eng_arena[0].drawbar &&
+               sizeof eng_arena[0].phys >= sizeof eng_arena[0].fm6 &&
+               sizeof eng_arena[0].phys == PHYS_ARENA,
+               "eng_arena.phys covers all members");
 static uint8_t eng_arena_own[NPART];            /* the engine + 1 whose state is in it, 0 = none */
 #ifdef ARENA_STATS
 static uint32_t eng_arena_claims, eng_arena_bad;   /* host tests: claims, accesses by an engine the part does not play */
@@ -58,7 +65,12 @@ static void *eng_arena_of(const track_t *t, uint32_t eng)
         eng_arena_bad++;
 #endif
     if (eng_arena_own[p] != eng + 1u) {
-        memset(&eng_arena[p], 0, sizeof eng_arena[p]);
+        /* Only the incoming member is live. Each later claim clears its own extent. */
+        uint32_t bytes = eng == ENGI_DRAWBAR ? sizeof(drw_part_t) : eng == ENGI_FM6 ? sizeof(fm6_part_t)
+                         : eng == ENGI_GRAIN ? sizeof(gr_part_t) : sizeof(eng_arena_t);
+        memset(&eng_arena[p], 0, bytes);
+        if (eng == ENGI_PHYS)
+            phys_lay[p] = 0;
         eng_arena_own[p] = (uint8_t)(eng + 1u);
 #ifdef ARENA_STATS
         eng_arena_claims++;
@@ -74,12 +86,14 @@ static int phys_render_draws(const track_t *t, int32_t model)   /* model: the MO
 {
     uint32_t p = (uint32_t)(t - trk), md = (uint32_t)model % PM_COUNT, big = md == PM_SYMP, i;
     uint32_t sz = big ? PHYS_SLOT_BIG : PHYS_SLOT_SMALL;
-    const uint8_t *a = (const uint8_t *)&eng_arena[p % NPART];
+    const uint8_t *a;
     if (p >= NPART)
         return 0;
     if (eng_arena_own[p] != ENGI_PHYS + 1u || phys_lay[p] != big + 1u)
         return 1;
-    for (i = 0; i < phys_poly(t); i++)
+    a = (const uint8_t *)&eng_arena[p];
+    /* A preset fade renders the old model even when the new P_E0 has different polyphony. */
+    for (i = 0; i < (big ? 2u : 3u); i++)
         if (t->v[i].active && ((const phys_slot_t *)(a + i * sz))->model != md)
             return 1;
     return 0;

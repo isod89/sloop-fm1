@@ -30,8 +30,10 @@ static const int8_t IMA_IDX[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
 /* 2^(i/192), Q16: pitch ratios in 1/16 semitones, d16 >= -3072 (16 octaves down) */
 static uint32_t pow2_q16(int32_t d16)
 {
-    uint32_t u = (uint32_t)(d16 + 192 * 16), oct = u / 192u;     /* no loop for negative d16 */
-    uint32_t r = pitch_inc(1600 + u % 192u) / (pitch_inc(1600) >> 16);   /* 2^(d/192) via the pitch table */
+    uint32_t u = (uint32_t)(d16 + 192 * 16);
+    uint32_t oct = ((u >> 6) * 21846u) >> 16, rem = u - oct * 192u;
+    uint32_t p = rem < 64u ? (PITCH_OCT[rem + 128u] >> 2) : (PITCH_OCT[rem - 64u] >> 1);
+    uint32_t r = p / (PITCH_OCT[128] >> 18);
     return oct >= 16u ? r << (oct - 16u) : r >> (16u - oct);
 }
 
@@ -82,7 +84,7 @@ static int smp_zone_ok(const smp_zone_t *z, uint32_t data_len)
 static void smp_user_scan(uint32_t k)
 {
     const smp_user_hdr_t *h = (const smp_user_hdr_t *)smp_user_xip(k);
-    static smp_zone_t zs[16];
+    smp_zone_t zs[16];
     uint32_t i, base;
     smp_user_gen++;
     usr_nz[k] = 0;                                  /* (from here no new voice takes the slot) */
@@ -113,7 +115,7 @@ static inline const smp_zone_t *smp_zone(uint32_t zi)
 
 /* voice: ph[0] position (samples), ph[1] fraction Q16, s[0] predictor, s[1] step
  * index, s[2] previous sample, s[3] current sample, s[4] zone, s[5] (UNISON) output samples before it starts */
-static inline int32_t sample_next(const smp_zone_t *z, voice_t *v, int loop)
+static __attribute__((noinline)) int32_t sample_next(const smp_zone_t *z, voice_t *v, int loop)
 {
     uint32_t pos = v->ph[0], b = SMP_DATA[z->off + (pos >> 1)];
     uint32_t code = (pos & 1u) ? (b >> 4) : (b & 15u);
@@ -169,61 +171,65 @@ static void sample_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
 {
     const int16_t *p = t->p;
     const smp_zone_t *z = smp_zone((uint32_t)v->s[4]);
-    uint32_t i, frac = v->ph[1];
-    int32_t d16 = clamp(m->pitch16 + p[P_E1] * 16 - z->root16, -1536, 1536);
-    uint32_t r = pow2_q16(d16), stepq = (r >> 8) * (z->rate >> 8);   /* Q16 samples per output */
-    uint32_t lim = (pow2_q16(576) >> 8) * (z->rate >> 8);   /* the decode load bounded: 3 octaves up, or SMP_STEP_MAX
-                                                         * source samples an output sample if that is more (a 16 kHz
-                                                         * set, one zone: its pitch went flat 3 octaves over its root) */
-    int32_t bits = p[P_E2], lp = 4000 + ((clamp((p[P_E4] << 8) + m->cutoff, 0, 127 << 8) * 28767) >> 15);
-    int32_t drv = p[P_E6], sh = bits / 10;
-    vmod_t m0;
-    if (stepq > (lim > SMP_STEP_MAX ? lim : SMP_STEP_MAX))
-        stepq = lim > SMP_STEP_MAX ? lim : SMP_STEP_MAX;
-    if (v->s[6] || !z->n) {
+    if (__builtin_expect((v->s[6] != 0) | (z->n == 0u), 0)) {
         v->active = 0;
-        return;
-    }
-    if (v->s[5]) {                                    /* (after Clipper 1.2) UNISON: this voice starts later */
-        if ((uint32_t)v->s[5] >= n) {
-            v->s[5] -= (int32_t)n;
-            return;
+    } else if (__builtin_expect(v->s[5] && (uint32_t)v->s[5] >= n, 0)) {
+        v->s[5] -= (int32_t)n;
+    } else {
+        int32_t d16 = clamp(m->pitch16 + p[P_E1] * 16 - z->root16, -1536, 1536);
+        uint32_t r = pow2_q16(d16), stepq = (r >> 8) * (z->rate >> 8);   /* Q16 samples per output */
+        uint32_t lim = (pow2_q16(576) >> 8) * (z->rate >> 8);   /* the decode load bounded: 3 octaves up, or SMP_STEP_MAX
+                                                                 * source samples an output sample if that is more (a 16 kHz
+                                                                 * set, one zone: its pitch went flat 3 octaves over its root) */
+        uint32_t cap = lim > SMP_STEP_MAX ? lim : SMP_STEP_MAX;
+        int32_t bits = p[P_E2], lp = 4000 + ((clamp((p[P_E4] << 8) + m->cutoff, 0, 127 << 8) * 28767) >> 15);
+        int32_t drv = p[P_E6], loop = p[P_E3];
+        uint32_t sh = bits > 0 ? ((uint32_t)bits * 205u) >> 11 : 0u;
+        uint32_t mask = ~0u << sh;
+        int32_t a0 = m->amp0, da = m->amp1 - a0, ax;
+        uint32_t i, frac = v->ph[1], zn = z->n;
+        int32_t s2 = v->s[2], s3 = v->s[3], lp_y = v->s[7], ended = 0;
+        if (stepq > cap)
+            stepq = cap;
+        if (v->s[5]) {                                    /* (after Clipper 1.2) UNISON: this voice starts later */
+            uint32_t d = (uint32_t)v->s[5];               /* within this block: the rest of it, its level ramp as it was */
+            v->s[5] = 0;
+            a0 = amp_at(m, d);
+            out += d;
+            n -= d;
         }
-        i = (uint32_t)v->s[5];                        /* within this block: the rest of it, its level ramp as it was */
-        v->s[5] = 0;
-        m0 = *m;
-        m0.amp0 = amp_at(m, i);
-        m0.amp1 = m0.amp0 + (m->amp1 - m->amp0);
-        m = &m0;
-        out += i;
-        n -= i;
-    }
-    if (v->ph[0] == 0 && v->ph[1] == 0 && v->s[3] == 0)
-        v->s[3] = sample_next(z, v, p[P_E3]);         /* prime the interpolator */
-    for (i = 0; i < n; i++) {
-        int32_t s;
-        frac += stepq;
-        while (frac >= 65536u) {
-            frac -= 65536u;
-            v->s[2] = v->s[3];
-            if (v->ph[0] >= z->n) {                   /* one-shot reached its end */
-                v->s[6] = 1;
-                v->s[3] = 0;
-                break;
+        ax = a0 * CTL + ((da >> 31) & (CTL - 1));
+        if (v->ph[0] == 0 && frac == 0 && s3 == 0)
+            s3 = sample_next(z, v, loop);                 /* prime the interpolator */
+        for (i = 0; i < n; i++) {
+            int32_t s, amp = ax >> CTL_LOG2;
+            ax += da;
+            frac += stepq;
+            while (frac >= 65536u) {
+                frac -= 65536u;
+                s2 = s3;
+                if (v->ph[0] >= zn) {                     /* one-shot reached its end */
+                    ended = 1;
+                    s3 = 0;
+                    break;
+                }
+                s3 = sample_next(z, v, loop);
             }
-            v->s[3] = sample_next(z, v, p[P_E3]);
+            s = s2 + (((s3 - s2) * (int32_t)(frac >> 1)) >> 15);
+            s = (int32_t)((uint32_t)s & mask);            /* BITS: 0 = clean, up to 12 bits removed */
+            if (drv)
+                s = softclip(s + (((s >> 2) * (drv * 150)) >> 11));   /* = s * drv * 600 / 32768, no overflow */
+            lp_y += mulq15(s - lp_y, lp);                 /* gentle tone control (CUT) */
+            out[i] += mulq15(mulq15(lp_y, amp), VOICE_FS) * 2;
+            if (ended)
+                break;
         }
-        s = v->s[2] + (((v->s[3] - v->s[2]) * (int32_t)(frac >> 1)) >> 15);
-        if (sh)                                       /* BITS: 0 = clean, up to 12 bits removed */
-            s = (s >> sh) << sh;
-        if (drv)
-            s = softclip(s + (((s >> 2) * (drv * 150)) >> 11));   /* = s * drv * 600 / 32768, no overflow */
-        v->s[7] += mulq15(s - v->s[7], lp);           /* gentle tone control (CUT) */
-        out[i] += mulq15(mulq15(v->s[7], amp_at(m, i)), VOICE_FS) << 1;
-        if (v->s[6])
-            break;
+        v->ph[1] = frac;
+        v->s[2] = s2;
+        v->s[3] = s3;
+        v->s[6] = ended;
+        v->s[7] = lp_y;
     }
-    v->ph[1] = frac;
 }
 
 

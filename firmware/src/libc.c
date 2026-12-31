@@ -2,11 +2,24 @@
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
 /* The few libc routines the compiler may call implicitly (struct copies,
  * zeroing). Freestanding: no other libc. */
+#include <stdint.h>
+
+/* The aligned fast paths can read and write objects of any declared type. */
+typedef uint32_t mem_word_t __attribute__((__may_alias__));
+
 void *memset(void *d, int c, unsigned n)
 {
     unsigned char *p = d;
+    unsigned char b = (unsigned char)c;
+    if ((((uintptr_t)p & 3u) == 0u) && n >= 4u) {
+        uint32_t w = (uint32_t)b * 0x01010101u;
+        mem_word_t *wp = (mem_word_t *)(void *)p;
+        for (; n >= 4u; n -= 4u)
+            *wp++ = w;
+        p = (unsigned char *)wp;
+    }
     while (n--)
-        *p++ = (unsigned char)c;
+        *p++ = b;
     return d;
 }
 
@@ -14,6 +27,14 @@ void *memcpy(void *d, const void *s, unsigned n)
 {
     unsigned char *p = d;
     const unsigned char *q = s;
+    if (((((uintptr_t)p | (uintptr_t)q) & 3u) == 0u) && n >= 4u) {
+        mem_word_t *wp = (mem_word_t *)(void *)p;
+        const mem_word_t *wq = (const mem_word_t *)(const void *)q;
+        for (; n >= 4u; n -= 4u)
+            *wp++ = *wq++;
+        p = (unsigned char *)wp;
+        q = (const unsigned char *)wq;
+    }
     while (n--)
         *p++ = *q++;
     return d;

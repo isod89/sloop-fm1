@@ -142,7 +142,7 @@ static void fm1_reset_reason(void)
 #define FM1__DBG_MSG_CLR (*(volatile uint32_t *)0x1EEE248u)
 #define FM1__DBG_EN (*(volatile uint32_t *)0x1EEE340u)
 #define FM1__DBG_BUS 0x003F0030u                 /* bus-invalid traps: AXI rd/wr (4, 5), C0/C1 fetch/rd/wr (16..21) */
-FM1_INLINE void fm1_cpu1_halt(void)
+static __attribute__((noinline)) void fm1_cpu1_halt(void)
 {
     uint32_t locked = !(FM1__DBG_WR_EN & 1u), en, bus = FM1__DBG_BUS;
     volatile uint32_t n;

@@ -97,6 +97,7 @@ typedef struct {
     int32_t rng;
     uint8_t src;                 /* SRC + 1 the index holds, 0 = none */
     uint8_t nz;
+    uint8_t wait;                /* (after 2.8.3) held note's grain refused for load: released notes wait */
 } gr_part_t;
 /* (its state: the part's engine arena, engines.c eng_arena_of) */
 
@@ -112,10 +113,10 @@ static uint32_t gr_stamp(uint32_t src)
 static inline uint32_t gr_rnd(gr_part_t *P) { return noise32(&P->rng); }
 static inline uint32_t gr_scale(uint32_t n, uint32_t f16) { return (n >> 16) * f16 + (((n & 0xFFFFu) * f16) >> 16); }
 
-/* one IMA ADPCM sample of zone z at index pos */
-static inline int32_t gr_dec(const smp_zone_t *z, uint32_t pos, int32_t *pred, int32_t *idx)
+/* one IMA ADPCM sample from zone byte pointer zdata at index pos */
+static inline int32_t gr_dec_p(const uint8_t *zdata, uint32_t pos, int32_t *pred, int32_t *idx)
 {
-    uint32_t b = SMP_DATA[z->off + (pos >> 1)], code = (pos & 1u) ? (b >> 4) : (b & 15u);
+    uint32_t b = zdata[pos >> 1], code = (pos & 1u) ? (b >> 4) : (b & 15u);
     int32_t step = IMA_STEP[*idx], vd = step >> 3;
     if (code & 4u)
         vd += step;
@@ -126,6 +127,10 @@ static inline int32_t gr_dec(const smp_zone_t *z, uint32_t pos, int32_t *pred, i
     *pred = clamp(*pred + ((code & 8u) ? -vd : vd), -32768, 32767);
     *idx = clamp(*idx + IMA_IDX[code & 7u], 0, 88);
     return *pred;
+}
+static inline int32_t gr_dec(const smp_zone_t *z, uint32_t pos, int32_t *pred, int32_t *idx)
+{
+    return gr_dec_p(SMP_DATA + z->off, pos, pred, idx);
 }
 
 /* the zone of a note (as SAMPLE: the last zone that holds it; a built-in set falls back to its
@@ -171,68 +176,80 @@ static void gr_build(gr_part_t *P, const track_t *t)
     uint32_t i, zl = GR_MAXZ, k, e, pos;
     int32_t pred, idx;
     const smp_zone_t *z;
-    for (i = 0; i < GR_POLY && zl == GR_MAXZ; i++) {
+    const uint8_t *zdata;
+    for (i = 0; i < GR_POLY; i++) {
         int32_t vz = t->v[i].s[0];
-        if (t->v[i].active && vz >= 0 && vz < P->nz && P->zdone[vz] < P->zcnt[vz])
+        if (t->v[i].active && vz >= 0 && vz < P->nz && P->zdone[vz] < P->zcnt[vz]) {
             zl = (uint32_t)vz;
+            goto found;
+        }
     }
-    for (i = 0; i < P->nz && zl == GR_MAXZ; i++)
-        if (P->zdone[i] < P->zcnt[i])
+    for (i = 0; i < P->nz; i++)
+        if (P->zdone[i] < P->zcnt[i]) {
             zl = i;
-    if (zl == GR_MAXZ)
-        return;
+            goto found;
+        }
+    return;
+found:
     z = gr_zone(P->src - 1u, zl);
+    zdata = SMP_DATA + z->off;
     k = P->zdone[zl];
     e = P->zbase[zl] + k - 1u;
     pred = P->ipred[e];
     idx = P->iidx[e];
     pos = (k - 1u) << GR_SEG_LOG2;
     for (i = 0; i < GR_SEG; i++)
-        gr_dec(z, pos + i, &pred, &idx);
+        gr_dec_p(zdata, pos + i, &pred, &idx);
     P->ipred[e + 1u] = (int16_t)pred;
     P->iidx[e + 1u] = (uint8_t)idx;
     P->zdone[zl] = (uint16_t)(k + 1u);
 }
 
-/* the decoder at sample p of zone zl (p's entry must be built) */
-static void gr_seek(const gr_part_t *P, const smp_zone_t *z, uint32_t zl, uint32_t p, int32_t *pred, int32_t *idx)
+/* the decoder at sample p of zone zl (p's entry must be built); if ab != 0, also decode p and p + 1 into ab[0..1] */
+static void gr_seek(const gr_part_t *P, const smp_zone_t *z, uint32_t zl, uint32_t p, int32_t *pred, int32_t *idx,
+                    int32_t *ab)
 {
-    uint32_t e = P->zbase[zl] + (p >> GR_SEG_LOG2), q;
-    *pred = P->ipred[e];
-    *idx = P->iidx[e];
-    for (q = p & ~(GR_SEG - 1u); q < p; q++)
-        gr_dec(z, q, pred, idx);
+    const uint8_t *zdata = SMP_DATA + z->off;
+    uint32_t e = P->zbase[zl] + (p >> GR_SEG_LOG2), q, end = ab ? p + 2u : p;
+    int32_t pr = P->ipred[e], ix = P->iidx[e];
+    for (q = p & ~(GR_SEG - 1u); q < end; q++) {
+        int32_t s = gr_dec_p(zdata, q, &pr, &ix);
+        if (ab && q >= p)
+            ab[q - p] = s;
+    }
+    *pred = pr;
+    *idx = ix;
 }
 
 /* reverse: decode [hi - GR_RB + 1, hi] into the grain's window */
 static void gr_fill(const gr_part_t *P, gr_grain_t *g, int16_t *rb, uint32_t zl, uint32_t hi)
 {
+    const uint8_t *zdata = SMP_DATA + g->z->off;
     uint32_t lo = hi >= GR_RB - 1u ? hi - (GR_RB - 1u) : 0u, q;
     int32_t pred, idx;
-    gr_seek(P, g->z, zl, lo, &pred, &idx);
+    gr_seek(P, g->z, zl, lo, &pred, &idx, 0);
     for (q = lo; q <= hi; q++)
-        rb[q - lo] = (int16_t)gr_dec(g->z, q, &pred, &idx);
+        rb[q - lo] = (int16_t)gr_dec_p(zdata, q, &pred, &idx);
     g->rlo = lo;
 }
 
-/* (after 2.8.3) a held note's grain refused for the part's load: the released notes start none until one of the
- * held notes' grains starts (their grains end on their own): a note played in the release of the note before was
- * starved of grains (PNO FREEZE 88 -> 90: -35 dB) while the fading one kept the load */
-static uint8_t gr_wait[NPART];
-
 /* start a grain of voice vi (zone zl) */
-static void gr_spawn(gr_part_t *P, const track_t *t, uint32_t vi, uint32_t zl, uint32_t iv, const vmod_t *m)
+static __attribute__((noinline)) void gr_spawn(gr_part_t *P, const track_t *t, uint32_t vi, uint32_t zl, uint32_t iv,
+                                               const vmod_t *m)
 {
     const int16_t *p = t->p;
     const smp_zone_t *z = gr_zone(P->src - 1u, zl);
-    gr_grain_t *g = 0;
-    uint32_t i, n = z->n, len, step, span, c, sp, r1 = gr_rnd(P), r2 = gr_rnd(P), ov, rev;
+    gr_grain_t *g;
+    uint32_t i, gi = GR_NG, n = z->n, len, step, span, c, sp, r1 = gr_rnd(P), r2 = gr_rnd(P), ov, rev;
     int32_t d16, amt, posq, pos;
-    for (i = 0; i < GR_NG && !g; i++)
-        if (!P->g[i].owner)
-            g = &P->g[i];
-    if (!g || n < 8u || !P->zcnt[zl])
+    for (i = 0; i < GR_NG; i++)
+        if (!P->g[i].owner) {
+            gi = i;
+            break;
+        }
+    if (gi == GR_NG || n < 8u || !P->zcnt[zl])
         return;
+    g = &P->g[gi];
     /* length: 441 * 2^(SIZE / 24) output samples (10 ms .. 390 ms) */
     len = (441u * pow2_q16(p[P_E2] * 8)) >> 16;
     /* rate: the note against the zone's root, PITCH, the random detune (RAND^2, up to +-1 oct) */
@@ -264,11 +281,11 @@ static void gr_spawn(gr_part_t *P, const track_t *t, uint32_t vi, uint32_t zl, u
             c += P->g[i].step << P->g[i].rev;
     if (c > GR_LOAD_MAX) {
         if (t->v[vi].gate)
-            gr_wait[(uint32_t)(t - trk) % NPART] = 1;
+            P->wait = 1;
         return;
     }
     if (t->v[vi].gate)
-        gr_wait[(uint32_t)(t - trk) % NPART] = 0;
+        P->wait = 0;
     g->z = z;
     g->step = step;
     g->frac = 0;
@@ -281,15 +298,16 @@ static void gr_spawn(gr_part_t *P, const track_t *t, uint32_t vi, uint32_t zl, u
     g->gain = GR_NORM[ov < 1u ? 1u : ov > GR_NG ? GR_NG : ov];
     g->owner = (uint8_t)(vi + 1u);
     if (rev) {
-        int16_t *rb = P->rb[g - P->g];
+        int16_t *rb = P->rb[gi];
         g->pos = (uint32_t)pos;
         gr_fill(P, g, rb, zl, (uint32_t)pos + 1u);
         g->a = rb[g->pos - g->rlo];
         g->b = rb[g->pos + 1u - g->rlo];
     } else {
-        gr_seek(P, z, zl, (uint32_t)pos, &g->pred, &g->idx);
-        g->a = gr_dec(z, (uint32_t)pos, &g->pred, &g->idx);
-        g->b = gr_dec(z, (uint32_t)pos + 1u, &g->pred, &g->idx);
+        int32_t ab[2];
+        gr_seek(P, z, zl, (uint32_t)pos, &g->pred, &g->idx, ab);
+        g->a = ab[0];
+        g->b = ab[1];
         g->pos = (uint32_t)pos + 2u;
     }
 }
@@ -302,11 +320,13 @@ static inline int32_t gr_win(uint32_t wph)         /* the Hann window, Q15 */
 
 /* one grain into acc; returns 0 when it ended. The window (times the grain's level) is a
  * linear ramp over the block between its exact values at the block's ends. */
-static int gr_run(gr_part_t *P, gr_grain_t *g, int32_t *acc, uint32_t n)
+static int gr_run(gr_part_t *P, uint32_t gi, int32_t *acc, uint32_t n)
 {
-    uint32_t i, m = n < g->left ? n : g->left, step = g->step, pos = g->pos;
+    gr_grain_t *g = &P->g[gi];
+    uint32_t m = n < g->left ? n : g->left, step = g->step, pos = g->pos;
     int32_t a = g->a, b = g->b, frac = g->frac, w0, w1, wq, dq;
     const smp_zone_t *z = g->z;
+    int32_t *ap = acc, *ae = acc + m;
     w0 = mulq15(gr_win(g->wph), g->gain);
     g->wph += g->winc * m;
     g->left -= m;
@@ -314,25 +334,29 @@ static int gr_run(gr_part_t *P, gr_grain_t *g, int32_t *acc, uint32_t n)
     wq = w0 * 1024;
     dq = m == CTL ? ((w1 - w0) * 1024) >> CTL_LOG2 : m ? (w1 - w0) * 1024 / (int32_t)m : 0;
     if (!g->rev) {
+        const uint8_t *zdata = SMP_DATA + z->off;
+        uint32_t zn = z->n;
         int32_t pred = g->pred, idx = g->idx;
-        for (i = 0; i < m; i++) {
+        for (; ap < ae; ap++) {
             int32_t s = a + (((b - a) * (frac >> 1)) >> 15);
-            acc[i] += (s * (wq >> 10)) >> 15;
+            *ap += (s * (wq >> 10)) >> 15;
             wq += dq;
             frac += (int32_t)step;
             while (frac >= 65536) {
                 frac -= 65536;
                 a = b;
-                b = pos < z->n ? gr_dec(z, pos++, &pred, &idx) : a;
+                if (pos < zn)
+                    b = gr_dec_p(zdata, pos++, &pred, &idx);
             }
         }
         g->pred = pred;
         g->idx = idx;
     } else {
-        int16_t *rb = P->rb[g - P->g];
-        for (i = 0; i < m; i++) {
+        int16_t *rb = P->rb[gi];
+        uint32_t rlo = g->rlo, zl = g->zl;
+        for (; ap < ae; ap++) {
             int32_t s = a + (((b - a) * (frac >> 1)) >> 15);
-            acc[i] += (s * (wq >> 10)) >> 15;
+            *ap += (s * (wq >> 10)) >> 15;
             wq += dq;
             frac -= (int32_t)step;
             while (frac < 0) {
@@ -340,10 +364,12 @@ static int gr_run(gr_part_t *P, gr_grain_t *g, int32_t *acc, uint32_t n)
                 b = a;
                 if (pos) {                          /* (fitted: always) */
                     pos--;
-                    if (pos < g->rlo)
-                        gr_fill(P, g, rb, g->zl, pos);
+                    if (pos < rlo) {
+                        gr_fill(P, g, rb, zl, pos);
+                        rlo = g->rlo;
+                    }
                 }
-                a = rb[pos - g->rlo];
+                a = rb[pos - rlo];
             }
         }
     }
@@ -388,17 +414,19 @@ static void grain_block(track_t *t)
         if (P->g[i].owner && !t->v[(P->g[i].owner - 1u) % NVOICE].active)
             P->g[i].owner = 0;
     for (i = 0; i < NVOICE; i++)
-        held |= t->v[i].active && t->v[i].gate;
-    if (!held && (uint32_t)(t - trk) < NPART)
-        gr_wait[t - trk] = 0;                       /* (no note held: none waits) */
+        held |= t->v[i].active & t->v[i].gate;
+    if (!held)
+        P->wait = 0;                                /* (no note held: none waits) */
     gr_build(P, t);
 }
+
+_Static_assert(GR_POLY == 3 && GR_NG == 12, "grain cap assumes GR_POLY == 3 and GR_NG == 12");
 
 static void grain_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     gr_part_t *P = (gr_part_t *)eng_arena_of(t, ENGI_GRAIN);
     const int16_t *p = t->p;
-    uint32_t vi = (uint32_t)(v - t->v) % NVOICE, i, mine = 0, nact = 0, iv;
+    uint32_t vi = (uint32_t)(v - t->v) % NVOICE, i, mine = 0;
     int32_t zl = v->s[0], acc[CTL], lp, y = v->s[2];
     if (n > CTL)
         n = CTL;
@@ -409,28 +437,31 @@ static void grain_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
     }
     for (i = 0; i < n; i++)
         acc[i] = 0;
-    for (i = 0; i < GR_POLY; i++)
-        nact += t->v[i].active;
     for (i = 0; i < GR_NG; i++)
         if (P->g[i].owner == vi + 1u)
-            mine += gr_run(P, &P->g[i], acc, n);
+            mine += gr_run(P, i, acc, n);
     /* the next grain: DENS a second, 1..98 /s (SPRD jitters the interval) */
-    iv = (44100u * pow2_q16(-p[P_E3] * 10)) >> 16;
     v->s[1] -= (int32_t)n;
     if (v->s[1] <= 0) {
+        uint32_t iv = (44100u * pow2_q16(-p[P_E3] * 10)) >> 16, nact = 0, cap;
         uint32_t r = gr_rnd(P);
         int32_t j = (((int32_t)(r & 0xFFFFu) - 32768) * p[P_E5]) / 254;   /* +-SPRD / 2, Q15 */
+        for (i = 0; i < GR_POLY; i++)
+            nact += t->v[i].active;
+        cap = nact <= 1u ? GR_NG : nact == 2u ? GR_NG / 2u : GR_NG / 3u;
         v->s[1] += (int32_t)iv + mulq15((int32_t)iv, j);
         if (v->s[1] < 0)
             v->s[1] = 0;
-        if (mine < (nact > 1u ? (GR_NG / nact > 2u ? GR_NG / nact : 2u) : GR_NG) &&
-            (v->gate || !gr_wait[(uint32_t)(t - trk) % NPART]))
+        if (mine < cap && (v->gate || !P->wait))
             gr_spawn(P, t, vi, (uint32_t)zl, iv, m);
     }
     lp = 4000 + ((clamp((p[P_E7] << 8) + m->cutoff, 0, 127 << 8) * 28767) >> 15);
-    for (i = 0; i < n; i++) {
-        y += mulq15(clamp(clamp(acc[i], -65535, 65535) - y, -65535, 65535), lp);
-        out[i] += mulq15(mulq15(y, amp_at(m, i)), VOICE_FS) << 1;
+    {
+        amp_ramp_t ar = amp_init(m);
+        for (i = 0; i < n; i++) {
+            y += mulq15(clamp(clamp(acc[i], -65535, 65535) - y, -65535, 65535), lp);
+            out[i] += mulq15(mulq15(y, amp_step(&ar)), VOICE_FS) * 2;
+        }
     }
     v->s[2] = y;
 }

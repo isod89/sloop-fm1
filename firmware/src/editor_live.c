@@ -21,8 +21,11 @@
  * one playing), mutes, solos, REC tracks, the selected track, the punch-in effect + 1, CPU %, the song (entry,
  * entries, its bar, its bars), the sections stored (bit per section), then per track: its step, its length, its meter (8 log2 |peak|, 0 = silent);
  * then (2.7, ops 6..12) the master (0: the knob, else the page's level + 1), the THROWs (bits), the 16 drum sounds' TUNE + 8 | DECAY + 4 << 4 */
+#ifndef UI_SMALL
+#define UI_SMALL
+#endif
 #define ED_LIVE 77u
-UI_SMALL static void ed_live(const uint8_t *a, uint32_t na)
+UI_SMALL static __attribute__((noinline)) void ed_live(const uint8_t *a, uint32_t na)
 {
     uint32_t i, m = 0, s = 0, play;
     if (na >= 2u) {

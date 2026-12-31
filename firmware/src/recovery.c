@@ -2,9 +2,12 @@
 /* Application-level recovery, not a second firmware bank. The intact app's
  * startup, RAM flash driver and USB stack are still required. TIMER5, audio,
  * settings, samples, projects, editor and normal UI are never started here. */
+#ifndef UI_SMALL
+#define UI_SMALL
+#endif
 static uint32_t recovery_last, recovery_fraction, recovery_usb_last;
 
-static void recovery_poll(void)
+UI_SMALL static void recovery_poll(void)
 {
     uint32_t now = fm1_ticks(), elapsed = now - recovery_last;
     recovery_last = now;
@@ -20,7 +23,7 @@ static void recovery_poll(void)
     }
 }
 
-static void recovery_step(void)
+UI_SMALL static void recovery_step(void)
 {
     recovery_poll();
     usb_retry(fm1_ms);
@@ -45,7 +48,7 @@ static void recovery_step(void)
 #ifndef RECOVERY_KEYS_ON
 #define RECOVERY_KEYS_ON() fm1_lcd_backlight_on()   /* (2.7.2) the PA register access lives in hal/ (fm1_lcd_hw.h) */
 #endif
-static int recovery_key(void)
+UI_SMALL static int recovery_key(void)
 {
     uint32_t start = fm1_ticks();
     RECOVERY_KEYS_ON();
@@ -57,7 +60,7 @@ static int recovery_key(void)
     return bootguard_manual(fm1_in.buttons);
 }
 
-static void recovery_main(void)
+UI_SMALL static void recovery_main(void)
 {
     recovery_active = 1;
     bootguard.pending = 2;                   /* WDT/exception here falls back to ROM */

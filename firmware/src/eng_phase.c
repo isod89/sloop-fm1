@@ -66,7 +66,7 @@ static void pd_setup(pd_t *b, uint32_t w, uint32_t dcw)
 }
 
 /* one sample at phase ph (16 bit): bipolar Q15 */
-static int32_t pd_wave(const pd_t *b, uint32_t ph)
+static inline __attribute__((always_inline)) int32_t pd_wave(const pd_t *b, uint32_t ph)
 {
     uint32_t pd, x = b->x;
     switch (b->w) {
@@ -106,12 +106,33 @@ static int32_t pd_wave(const pd_t *b, uint32_t ph)
             win = ph < 32768u ? ph << 1 : (65535u - ph) << 1; /* triangle window */
         else
             win = ph < 16384u ? ph << 2 : ph > 49152u ? (65535u - ph) << 2 : 65535u;   /* trapezoid */
-        if (win > 65535u)
-            win = 65535u;
         return (core * (int32_t)win) >> 16;                  /* |core| <= 20479: fits 32 bits */
     }
     }
     return pd_cos(pd);
+}
+
+static __attribute__((noinline)) void pd_line(int32_t *buf, uint32_t n, const pd_t *b1, const pd_t *b2,
+                                              uint32_t *ph_p, uint32_t inc, int32_t *tg_p, uint32_t mode)
+{
+    uint32_t ph = *ph_p, i;
+    int32_t tg = *tg_p;
+    const pd_t *b = tg ? b2 : b1;
+    for (i = 0; i < n; i++) {
+        int32_t s = pd_wave(b, ph >> 16);
+        if ((ph += inc) < inc) {
+            tg ^= 1;
+            b = tg ? b2 : b1;
+        }
+        if (!mode)
+            buf[i] = s;
+        else if (mode == 1u)
+            buf[i] = (buf[i] + s) >> 1;
+        else
+            buf[i] = mulq15(buf[i], s);
+    }
+    *ph_p = ph;
+    *tg_p = tg;
 }
 
 static void phase_note_on(track_t *t, voice_t *v)
@@ -126,41 +147,44 @@ static void phase_note_on(track_t *t, voice_t *v)
 static void phase_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     const int16_t *p = t->p;
-    uint32_t w1 = (uint32_t)p[P_E0] & 7u, w2 = (uint32_t)p[P_E1], i;
+    uint32_t w1 = (uint32_t)p[P_E0] & 7u, w2 = (uint32_t)p[P_E1], w2m = w2 ? w2 - 1u : w1;
     int32_t depth = (p[P_E2] << 8) + m->cutoff + mulq15(m->envq15, p[P_E3] * 256);
-    uint32_t dcw, inc = m->inc, inc2;
+    uint32_t dcw, inc = m->inc, inc2 = 0;
     int32_t det = p[P_E4], line2 = det != 0 || p[P_E5], ring = p[P_E5], sub = p[P_E6] * 200;
-    int32_t d16 = det * 16 / 100, rem = det * 16 - d16 * 100;
     uint32_t ph0 = v->ph[0], ph1 = v->ph[1], ph2 = v->ph[2];
     int32_t tg0 = v->s[0], tg1 = v->s[1];                    /* WAVE / WAVE2 toggles */
+    amp_ramp_t amp = amp_init(m);
     pd_t b1, b2;
+    const pd_t *p2 = &b1;
+    int32_t buf[CTL];
     depth = clamp(depth + (m->shape - (64 << 8)), 0, 127 << 8);
     dcw = (uint32_t)depth * 65535u / (127u << 8);
     dcw = (dcw * 56000u) >> 16;                              /* the classic range of the bend */
-    inc2 = pitch_inc(clamp(m->pitch16 + d16, 0, 2047));
-    inc2 += (uint32_t)((int32_t)(inc2 >> 12) * (rem * 2367 / 16000));
+    if (line2) {
+        int32_t d16 = det * 16 / 100, rem = det * 16 - d16 * 100;
+        inc2 = pitch_inc(clamp(m->pitch16 + d16, 0, 2047));
+        inc2 += (uint32_t)((int32_t)(inc2 >> 12) * (rem * 2367 / 16000));
+    }
     pd_setup(&b1, w1, dcw);
-    pd_setup(&b2, w2 ? w2 - 1u : w1, dcw);                   /* WAVE2 (every other cycle) */
-    for (i = 0; i < n; i++) {
-        uint32_t old = ph0;
-        int32_t s;
-        s = pd_wave(tg0 ? &b2 : &b1, ph0 >> 16);
-        ph0 += inc;
-        if (ph0 < old)
-            tg0 ^= 1;
-        if (line2) {
-            uint32_t old2 = ph1;
-            int32_t s2 = pd_wave(tg1 ? &b2 : &b1, ph1 >> 16);
-            ph1 += inc2;
-            if (ph1 < old2)
-                tg1 ^= 1;
-            s = ring ? mulq15(s, s2) : (s + s2) >> 1;     /* both within +-32767 */
+    if (w2m != w1) {
+        pd_setup(&b2, w2m, dcw);                             /* WAVE2 (every other cycle) */
+        p2 = &b2;
+    }
+    if (n > CTL)
+        n = CTL;
+    pd_line(buf, n, &b1, p2, &ph0, inc, &tg0, 0u);
+    if (line2)
+        pd_line(buf, n, &b1, p2, &ph1, inc2, &tg1, ring ? 2u : 1u);
+    if (sub) {
+        uint32_t sinc = inc >> 1, i;
+        for (i = 0; i < n; i++) {
+            ph2 += sinc;
+            *out++ += mulq15(mulq15(buf[i] + mulq15(osc_sine(ph2), sub), amp_step(&amp)), VOICE_FS) * 2;
         }
-        if (sub) {
-            ph2 += inc >> 1;
-            s += mulq15(osc_sine(ph2), sub);
-        }
-        out[i] += mulq15(mulq15(s, amp_at(m, i)), VOICE_FS) << 1;
+    } else {
+        uint32_t i;
+        for (i = 0; i < n; i++)
+            *out++ += mulq15(mulq15(buf[i], amp_step(&amp)), VOICE_FS) * 2;
     }
     v->ph[0] = ph0;
     v->ph[1] = ph1;

@@ -96,7 +96,7 @@ UI_SMALL static const char *mi_value(uint32_t i, uint16_t *c)
             return "NONE";
         }
         fmt_int(b, (int32_t)n);
-        str_cpy(b + str_len(b), " CC", 4);
+        str_cat(b, " CC", sizeof b);
         return b;
     }
     default:
@@ -105,7 +105,7 @@ UI_SMALL static const char *mi_value(uint32_t i, uint16_t *c)
     }
 }
 
-UI_SMALL static void draw_menu(void)
+UI_NOINLINE static void draw_menu(void)
 {
     uint32_t i, pass, sec = mi_sec(ui.menu_sel % MI_COUNT);
     uint32_t sig = ui.menu * 7u + ui.menu_sel * 131u + settings.palette * 1009u + settings.lowcut * 7919u +
@@ -122,11 +122,11 @@ UI_SMALL static void draw_menu(void)
     if (ui.menu != 2) {                             /* the section and its number, as a page's "ENV DEST 2/2" */
         char t[16];
         str_cpy(t, MS_NAME[sec], sizeof t);
-        str_cpy(t + str_len(t), " ", 2);
+        str_cat(t, " ", sizeof t);
         fmt_int(t + str_len(t), (int32_t)sec + 1);
-        str_cpy(t + str_len(t), "/", 2);
+        str_cat(t, "/", sizeof t);
         fmt_int(t + str_len(t), MS_COUNT);
-        cv_text(236 - text_w(&FONT_S, t), 1, &FONT_S, t, C_GRAY);
+        cv_text_r(236, 1, &FONT_S, t, C_GRAY);
     }
     cv_blit(0, Y_HEAD);
     lcd_fill(0, H_HEAD, 240, 1, C_LINE);
@@ -134,32 +134,34 @@ UI_SMALL static void draw_menu(void)
         cv_begin(240, pass ? 95u : 124u, C_BLACK);
         cv_oy = pass ? -124 : 0;
         if (ui.menu == 2) {
+            static const struct { uint8_t y, ci; const char *s; } AB[] = {
+                {36, 3, "BASED ON FELUCCA"},
+                {54, 4, FELUCCA_VERSION},
+                {88, 4, "H\xDCGELTON INSTRUMENTS"},   /* Latin-1 U-umlaut */
+                {104, 3, "HUGELTON.COM"},
+                {119, 4, "GPL-3.0, NO WARRANTY"},
+                {132, 3, "GITHUB.COM/ISOD89/SLOOP-FM1"},
+                {146, 1, "FONT: TERMINUS (OFL)"},
+                {159, 1, "SAMPLES: VERSILIAN (CC0)"},
+                {172, 1, "+ SONIC PI (CC0)"},
+                {185, 1, "PHASE: CRISPYZEBRA (GPL)"},
+                {198, 1, "VOICE: REF. KLATTSCH (MIT)"},
+            };
             cv_text(4, 4, &FONT_L, "SLOOP", C_WHITE);
-            cv_rect(96, 10, 8, 4, TE_COL[0]), cv_rect(96, 16, 12, 4, TE_COL[1]);   /* the sail */
-            cv_rect(96, 22, 16, 4, TE_COL[2]), cv_rect(96, 28, 20, 4, TE_COL[3]);
-            cv_text(4, 36, &FONT_S, "BASED ON FELUCCA", C_AMB);
-            cv_text(4, 54, &FONT_S, FELUCCA_VERSION, C_HI);
-            cv_text(236 - text_w(&FONT_S, __DATE__), 54, &FONT_S, __DATE__, C_GRAY);   /* build date */
+            for (i = 0; i < 4u; i++)                /* the sail */
+                cv_rect(96, 10 + (int32_t)i * 6, 8 + (int32_t)i * 4, 4, TE_COL[i]);
+            for (i = 0; i < sizeof AB / sizeof AB[0]; i++)
+                cv_text(4, AB[i].y, &FONT_S, AB[i].s, pal[AB[i].ci]);
+            cv_text_r(236, 54, &FONT_S, __DATE__, C_GRAY);   /* build date */
             cv_text(cv_text(4, 72, &FONT_S, "LEO KUROSHITA", C_HI) + 8, 72, &FONT_S, "@KUROGEDELIC", C_AMB);
-            cv_text(4, 88, &FONT_S, "H\xDCGELTON INSTRUMENTS", C_HI);   /* Latin-1 U-umlaut */
-            cv_text(4, 104, &FONT_S, "HUGELTON.COM", C_AMB);
 #if FELUCCA_CPU1
             {
                 char sv[12];
                 cpu1_supplies(sv);                  /* (2.7) SYSVDD, VDC14 now: 1.38V 1.60V (fm1_sys.h) */
-                cv_text(236 - text_w(&FONT_S, sv), 104, &FONT_S, sv, C_GRAY);
+                cv_text_r(236, 104, &FONT_S, sv, C_GRAY);
+                cv_text_r(236, 119, &FONT_S, cpu1_label(), C_AMB);   /* 2 CORES / 1 CORE (cpu1.c) */
             }
 #endif
-            cv_text(4, 119, &FONT_S, "GPL-3.0, NO WARRANTY", C_HI);
-#if FELUCCA_CPU1                                    /* (the host tests include this file without cpu1.c) */
-            cv_text(236 - text_w(&FONT_S, cpu1_label()), 119, &FONT_S, cpu1_label(), C_AMB);   /* 2 CORES / 1 CORE (cpu1.c) */
-#endif
-            cv_text(4, 132, &FONT_S, "GITHUB.COM/ISOD89/SLOOP-FM1", C_AMB);   /* (the source of this firmware) */
-            cv_text(4, 146, &FONT_S, "FONT: TERMINUS (OFL)", C_DIM);
-            cv_text(4, 159, &FONT_S, "SAMPLES: VERSILIAN (CC0)", C_DIM);
-            cv_text(4, 172, &FONT_S, "+ SONIC PI (CC0)", C_DIM);
-            cv_text(4, 185, &FONT_S, "PHASE: CRISPYZEBRA (GPL)", C_DIM);
-            cv_text(4, 198, &FONT_S, "VOICE: REF. KLATTSCH (MIT)", C_DIM);
         } else {
             int32_t x = 4;
             for (i = 0; i < MS_COUNT; i++) {        /* the sections as tabs: this one lit */

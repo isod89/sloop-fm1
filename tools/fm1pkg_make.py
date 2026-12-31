@@ -50,17 +50,63 @@ def crc16(data, crc=0):
     return crc
 
 
+def _ks32(k):
+    """32-byte ENC keystream and advanced 16-bit LFSR state (linear over GF(2) in k & 0xFFFF)"""
+    b = bytearray(32)
+    for i in range(32):
+        b[i] = k & 0xFF
+        k = ((k << 1) ^ (0x1021 if k & 0x8000 else 0)) & 0xFFFF
+    return int.from_bytes(b, "little"), bytes(b), k
+
+
+_KS_LO_I, _KS_LO_B, _STEP32_LO = zip(*(_ks32(b) for b in range(256)))
+_KS_HI_I, _KS_HI_B, _STEP32_HI = zip(*(_ks32(b << 8) for b in range(256)))
+_KS_HI_32 = tuple(b * 32 for b in _KS_HI_B)
+
+
 def enc(buf, off, size, key=0xFFFF):
     """JieLi ENC stream cipher (in place)"""
-    for i in range(size):
-        buf[off + i] ^= key & 0xFF
-        key = ((key << 1) ^ (0x1021 if key & 0x8000 else 0)) & 0xFFFF
+    if size <= 0:
+        return
+    k = key & 0xFFFF
+    with memoryview(buf) as mv:
+        if size == 32:
+            ks = _KS_LO_I[k & 0xFF] ^ _KS_HI_I[k >> 8]
+            mv[off:off + 32] = (int.from_bytes(mv[off:off + 32], "little") ^ ks).to_bytes(32, "little")
+            return
+        parts = []
+        for _ in range((size + 31) >> 5):
+            lo, hi = k & 0xFF, k >> 8
+            parts.append((_KS_LO_I[lo] ^ _KS_HI_I[hi]).to_bytes(32, "little"))
+            k = _STEP32_LO[lo] ^ _STEP32_HI[hi]
+        ks = memoryview(b"".join(parts))[:size]
+        mv[off:off + size] = (int.from_bytes(mv[off:off + size], "little")
+                              ^ int.from_bytes(ks, "little")).to_bytes(size, "little")
 
 
 def sfc(buf, off, size, base, key):
     """SFC cipher: ENC per 32-byte block, key mixed with the block address"""
-    for i in range(0, size, 32):
-        enc(buf, off + i, min(size - i, 32), key ^ ((off + i - base) >> 2))
+    if size <= 0:
+        return
+    delta = off - base
+    with memoryview(buf) as mv:
+        if (delta & 1023) == 0:
+            klo, khi = key & 0xFF, (key >> 8) & 0xFF
+            nchunks = (size + 1023) >> 10
+            c_hi0 = (delta >> 10) & 0xFF
+            lo_stream = memoryview(b"".join(_KS_LO_B[klo ^ (j << 3)] for j in range(32)) * nchunks)[:size]
+            hi_stream = memoryview(b"".join(_KS_HI_32[khi ^ ((c_hi0 + c) & 0xFF)] for c in range(nchunks)))[:size]
+            x = (int.from_bytes(mv[off:off + size], "little")
+                 ^ int.from_bytes(lo_stream, "little")
+                 ^ int.from_bytes(hi_stream, "little"))
+            mv[off:off + size] = x.to_bytes(size, "little")
+            return
+        ks = memoryview(b"".join(
+            (_KS_LO_I[k & 0xFF] ^ _KS_HI_I[k >> 8]).to_bytes(32, "little")
+            for k in ((key ^ ((pos - base) >> 2)) & 0xFFFF for pos in range(off, off + size, 32))
+        ))[:size]
+        mv[off:off + size] = (int.from_bytes(mv[off:off + size], "little")
+                              ^ int.from_bytes(ks, "little")).to_bytes(size, "little")
 
 
 def chipkey_decode(d):

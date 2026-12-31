@@ -5,6 +5,8 @@
  *   0xB36014  UC25HQ80, FM-1 units sold from late 2026 (mostly AliExpress)
  * Any other id: the flash is left alone (saves stay in RAM, the update loader refuses). */
 #pragma once
+#include <stdint.h>
+static inline int fl_jedec_ok(uint32_t id) { return id == 0x856014u || id == 0xB36014u; }
 #ifndef FL_JEDEC_OK
-#define FL_JEDEC_OK(id) ((id) == 0x856014u || (id) == 0xB36014u)
+#define FL_JEDEC_OK(id) fl_jedec_ok(id)
 #endif

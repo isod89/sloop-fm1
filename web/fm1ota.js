@@ -23,39 +23,55 @@ export const FM1_PORT = /fm-1|felucca|sloop|clipper|ota|composite|sinco|usb-midi
 // mismatch (detail: the identity the device reports), badreq, foreign (detail: the loader's identity)
 function fail(code, msg, detail = "") { const e = new Error(msg); e.code = code; e.detail = detail; return e; }
 
+const SUCCESS_BYTES = new Uint8Array([0x73, 0x75, 0x63, 0x63, 0x65, 0x73, 0x73, 0]);
+
 export function pack7(data) {
-  const out = []; let acc = 0, nb = 0;
-  for (const b of data) {
-    acc |= b << nb; nb += 8;
-    while (nb >= 7) { out.push(acc & 0x7F); acc >>>= 7; nb -= 7; }
+  const n = data.length, out = new Uint8Array(((n * 8 + 6) / 7) | 0);
+  let acc = 0, nb = 0, o = 0;
+  for (let i = 0; i < n; i++) {
+    acc |= data[i] << nb; nb += 8;
+    while (nb >= 7) { out[o++] = acc & 0x7F; acc >>>= 7; nb -= 7; }
   }
-  if (nb) out.push(acc & 0x7F);
+  if (nb) out[o++] = acc & 0x7F;
   return out;
 }
 
 export function unpack7(s) {
-  const out = []; let acc = 0, nb = 0;
-  for (const b of s) {
-    acc |= (b & 0x7F) << nb; nb += 7;
-    while (nb >= 8) { out.push(acc & 0xFF); acc >>>= 8; nb -= 8; }
+  const n = s.length, out = new Uint8Array((n * 7) >>> 3);
+  let acc = 0, nb = 0, o = 0;
+  for (let i = 0; i < n; i++) {
+    acc |= (s[i] & 0x7F) << nb; nb += 7;
+    while (nb >= 8) { out[o++] = acc & 0xFF; acc >>>= 8; nb -= 8; }
   }
   return out;
 }
 
 function response(addr, data, fl = 0) {
   const len = data.length;
-  const body = [0x00, 0x59, 0x30, (len + 8) & 0xFF, ((len + 8) >> 8) & 0xFF, 0, fl,
-    addr & 0xFF, (addr >>> 8) & 0xFF, (addr >>> 16) & 0xFF, (addr >>> 24) & 0xFF,
-    len & 0xFF, (len >> 8) & 0xFF, 0, ...data];
+  const body = new Uint8Array(15 + len);
+  body[0] = 0x00; body[1] = 0x59; body[2] = 0x30;
+  body[3] = (len + 8) & 0xFF; body[4] = ((len + 8) >> 8) & 0xFF; body[5] = 0; body[6] = fl;
+  body[7] = addr & 0xFF; body[8] = (addr >>> 8) & 0xFF; body[9] = (addr >>> 16) & 0xFF; body[10] = (addr >>> 24) & 0xFF;
+  body[11] = len & 0xFF; body[12] = (len >> 8) & 0xFF; body[13] = 0;
+  body.set(data, 14);
   let s = 0;
-  for (let i = 6; i < body.length; i++) s += body[i];
-  body.push(~s & 0xFF);
-  return [0xF0, ...pack7(body), 0xF7];
+  for (let i = 6; i < 14 + len; i++) s += body[i];
+  body[14 + len] = ~s & 0xFF;
+  const n = body.length, out = new Uint8Array((((n * 8 + 6) / 7) | 0) + 2);
+  out[0] = 0xF0;
+  let acc = 0, nb = 0, o = 1;
+  for (let i = 0; i < n; i++) {
+    acc |= body[i] << nb; nb += 8;
+    while (nb >= 7) { out[o++] = acc & 0x7F; acc >>>= 7; nb -= 7; }
+  }
+  if (nb) out[o++] = acc & 0x7F;
+  out[o] = 0xF7;
+  return out;
 }
 
 function parseRequest(pkt) {
   if (pkt[0] !== 0xF0 || pkt[pkt.length - 1] !== 0xF7) return null;
-  const u = unpack7(pkt.slice(1, -1));
+  const u = unpack7(pkt.subarray ? pkt.subarray(1, -1) : pkt.slice(1, -1));
   if (u.length !== 15 || u[0] !== 0 || u[1] !== 0x59 || u[2] !== 0x30) return null;
   let s = 0;
   for (let i = 6; i < 14; i++) s += u[i];
@@ -64,9 +80,9 @@ function parseRequest(pkt) {
 }
 
 function parseIdentity(pkt) {
-  const d = unpack7(pkt.slice(1, -1));
+  const d = unpack7(pkt.subarray ? pkt.subarray(1, -1) : pkt.slice(1, -1));
   if (d.length !== 34 || d[0] !== 0 || d[1] !== 0x59 || d[2] !== 0x11) return null;
-  const txt = String.fromCharCode(...d.slice(6, 33)).replace(/\0+$/, "");
+  const txt = String.fromCharCode(...d.subarray(6, 33)).replace(/\0+$/, "");
   const m = /^([^_]+)_(\d+)$/.exec(txt);
   return m ? { text: txt, model: m[1], version: parseInt(m[2], 10) } : null;
 }
@@ -77,7 +93,7 @@ class Link {
     this.input = input; this.output = output; this.q = []; this.waiter = null;
     input.onmidimessage = (ev) => {
       if (ev.data[0] !== 0xF0) return;
-      this.q.push(Array.from(ev.data));
+      this.q.push(new Uint8Array(ev.data));
       if (this.waiter) { const w = this.waiter; this.waiter = null; w(); }
     };
   }
@@ -199,13 +215,13 @@ export class Updater {
       if (!r) continue;
       last = Date.now();
       if (r.addr === 0xE0000000 || r.addr === 0xF0000000) {
-        link.send(response(r.addr, [...new TextEncoder().encode("success"), 0]));
+        link.send(response(r.addr, SUCCESS_BYTES));
         if (r.addr === finishAddr) return { served, finished: true };
         continue;
       }
       if (r.len > MAXDATA || r.addr + r.len > image.length) throw fail("badreq", `bad request ${r.addr.toString(16)}+${r.len}`);
       await sleep(10);
-      if (!link.send(response(r.addr, Array.from(image.subarray(r.addr, r.addr + r.len)), r.fl))) {
+      if (!link.send(response(r.addr, image.subarray(r.addr, r.addr + r.len), r.fl))) {
         return { served, finished: false, lost: true };
       }
       served++;

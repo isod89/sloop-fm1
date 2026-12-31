@@ -78,7 +78,7 @@
 #if FELUCCA_FLASH
 #include "fm1_flash.h"
 static uint8_t flash_ok;                 /* JEDEC id matched at boot (persist_boot) */
-static int st_read(uint32_t off, void *dst, uint32_t n)   /* 256-byte IRQ-off windows: audio keeps up */
+UI_SMALL static int st_read(uint32_t off, void *dst, uint32_t n)   /* 256-byte IRQ-off windows: audio keeps up */
 {
     uint8_t *d = dst;
     while (n) {
@@ -101,7 +101,7 @@ static void audio_silence(void)                 /* IRQs off: the DMA would loop 
 }
 /* a sector erase with the audio silenced inside the same interrupts-off window (silenced before it, the
  * audio interrupt could render a fresh half that the DMA then loops for the whole erase: a buzz) */
-static int fl_erase4k_quiet(uint32_t off, uint32_t *took)
+UI_SMALL static int fl_erase4k_quiet(uint32_t off, uint32_t *took)
 {
     uint32_t f = irq_save();
     int rc;
@@ -110,16 +110,20 @@ static int fl_erase4k_quiet(uint32_t off, uint32_t *took)
     irq_restore(f);
     return rc;
 }
-static int st_erase(uint32_t off)
+UI_SMALL static __attribute__((noinline)) int st_store_ok(uint32_t off, uint32_t n)
+{
+    return FL_STORE_OK(off, n);
+}
+UI_SMALL static int st_erase(uint32_t off)
 {
     uint32_t took;
-    if (!FL_STORE_OK(off, 0x1000u))
+    if (!st_store_ok(off, 0x1000u))
         return -8;
     return fl_erase4k_quiet(off, &took);
 }
-static int st_prog(uint32_t off, const void *src, uint32_t n)
+UI_SMALL static int st_prog(uint32_t off, const void *src, uint32_t n)
 {
-    if (!FL_STORE_OK(off, n))
+    if (!st_store_ok(off, n))
         return -8;
     return fl_write(off, src, n);
 }
@@ -141,21 +145,21 @@ static void ota_idle(void)
     if (recovery_active) recovery_poll();
 }
 static int ota_in_area(uint32_t off, uint32_t n) { return FL_IN(off, n, OTA_AREA, OTA_AREA + OTA_AREA_LEN); }
-static int ota_erase(uint32_t off)
+UI_SMALL static int ota_erase(uint32_t off)
 {
     uint32_t took;
     if (!ota_in_area(off, 0x1000u) || (off & 0xFFFu))
         return -8;
     return fl_erase4k_quiet(off, &took);
 }
-static int ota_prog(uint32_t off, const void *p, uint32_t n)
+UI_SMALL static int ota_prog(uint32_t off, const void *p, uint32_t n)
 {
     if (!ota_in_area(off, n))
         return -8;
     return fl_write(off, p, n);
 }
-static int ota_fread(uint32_t off, void *p, uint32_t n) { return st_read(off, p, n); }
-static void ota_show(uint32_t step, int32_t code)
+UI_SMALL static int ota_fread(uint32_t off, void *p, uint32_t n) { return st_read(off, p, n); }
+UI_SMALL static void ota_show(uint32_t step, int32_t code)
 {
     static const char *const STEP[] = {"", "PACKAGE", "CHECK HEAD", "LOADER", "CONFIRM", "RESTART"};
     char b[24];
@@ -181,7 +185,7 @@ static void ota_show(uint32_t step, int32_t code)
     draw_text_box(0, 124, 240, &FONT_S, b, C_HI, 1);
     fm1_delay_ms(1500);
 }
-static void ota_commit(const uint8_t *parm)
+UI_SMALL static void ota_commit(const uint8_t *parm)
 {
     bootguard_clear(&bootguard);                        /* intentional update reset */
     usb_detach();

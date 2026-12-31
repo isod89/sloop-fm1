@@ -18,11 +18,14 @@ extern uint32_t _lr_start[], _lr_end[];
 static uint8_t lowram_ok;
 UI_SMALL static uint8_t lowram_test(void)
 {
-    uint32_t *d, bad = 0;
+    volatile uint32_t *d;
+    uint32_t bad = 0;
+#if FELUCCA_CDC
     for (d = _lr_start; d < _lr_end; d++)
         *d = ~(uint32_t)(uintptr_t)d;
     for (d = _lr_start; d < _lr_end; d++)
         bad |= *d != ~(uint32_t)(uintptr_t)d;
+#endif
     for (d = _lr_start; d < _lr_end; d++)
         *d = 0;
     return bad ? 2u : 1u;
@@ -69,7 +72,7 @@ UI_SMALL static uint32_t stack_sp(void) { return fm1_sp(); }
 void fm1_timer5_irq(void)
 {
     static uint32_t sub, owed;
-    uint32_t t0 = fm1_ticks(), usb_due = sub % 5u == 0u;
+    uint32_t t0 = fm1_ticks(), usb_due = sub == 0u;
     fm1_timer5_ack();
     felucca_dbg.timer_irqs++;
     fm1_input_tick();
@@ -85,10 +88,10 @@ void fm1_timer5_irq(void)
     if (usb_due)
         owed |= 1u;                             /* 2 kHz: all USB SIE traffic lives here */
 #if FELUCCA_UART
-    if (sub % 5u == 2u)
+    if (sub == 2u)
         owed |= 2u;                             /* 2 kHz: <= ~7 bytes per call at 31250 baud */
 #endif
-    if (++sub == 10u)
+    if (++sub == 5u)
         sub = 0;
     if (felucca_dbg.in_audio) {
         felucca_dbg.nested++;
@@ -199,6 +202,21 @@ UI_SMALL static void felucca_init(void)
     ui.force = 1;
 }
 
+UI_SMALL static void enter_uboot_screen(const char *msg, uint16_t col)
+{
+    fm1_audio_stop();
+#if FELUCCA_ARRANGER
+    persist_flush_now();                        /* (live sections, song, project: RAM-only so far) */
+#endif
+    lcd_fill(0, 0, 240, 240, C_BLACK);
+    draw_text_box(0, 110, 240, &FONT_S, msg, col, 1);
+    fm1_delay_ms(20);
+    usb_detach();
+    fm1_delay_ms(30);
+    bootguard.pending = 0;                      /* intentional reset: not a failed boot */
+    fm1_enter_uboot();
+}
+
 UI_SMALL static void fm1_main(void)
 {
     int32_t knob = 512 * 16;
@@ -231,6 +249,9 @@ UI_SMALL static void fm1_main(void)
     cpu1_boot();                                        /* the second core: at power-on, before the audio and the
                                                          * timers (X0X: started later it never reaches its entry);
                                                          * if it does not answer, SLOOP runs on one core (cpu1.c) */
+#if FELUCCA_UAC && FELUCCA_UAC_48K
+    uac_fir_init();                                     /* unpack once before audio and TIMER5 start */
+#endif
     audio_init();
 #if FELUCCA_CDC
     usb_cdc_on = usb_serial;                            /* menu USB SERIAL (persist_boot read it): before USB starts */
@@ -301,16 +322,7 @@ UI_SMALL static void fm1_main(void)
                     shown = left;
                 }
             } else if (fm1_ms - t0 > 5000u) {
-                fm1_audio_stop();
-#if FELUCCA_ARRANGER
-                persist_flush_now();                    /* (live sections, song, project: RAM-only so far) */
-#endif
-                lcd_fill(0, 0, 240, 240, C_BLACK);
-                draw_text_box(0, 110, 240, &FONT_S, "UBOOT", RGB(80, 120, 255), 1);
-                usb_detach();
-                fm1_delay_ms(30);
-                bootguard.pending = 0;                  /* intentional reset: not a failed boot */
-                fm1_enter_uboot();
+                enter_uboot_screen("UBOOT", RGB(80, 120, 255));
             }
         }
 #if FELUCCA_OTA
@@ -328,19 +340,8 @@ UI_SMALL static void fm1_main(void)
             ui.force = 1;
         }
 #endif
-        if (usb.uboot_req) {                            /* SysEx F0 22 24 35 7D F7 from the host */
-            fm1_audio_stop();
-#if FELUCCA_ARRANGER
-            persist_flush_now();                    /* (live sections, song, project: RAM-only so far) */
-#endif
-            lcd_fill(0, 0, 240, 240, C_BLACK);
-            draw_text_box(0, 110, 240, &FONT_S, "UBOOT (USB)", C_WHITE, 1);
-            fm1_delay_ms(20);
-            usb_detach();
-            fm1_delay_ms(30);
-            bootguard.pending = 0;
-            fm1_enter_uboot();
-        }
+        if (usb.uboot_req)                              /* SysEx F0 22 24 35 7D F7 from the host */
+            enter_uboot_screen("UBOOT (USB)", C_WHITE);
 #if FELUCCA_CDC
         cdc_task();
 #endif

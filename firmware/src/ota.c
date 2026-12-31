@@ -49,7 +49,7 @@ UI_SMALL static uint32_t ota_rd32(const uint8_t *p) { return ota_rd24(p) | (uint
 UI_SMALL static void ota_wr16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 UI_SMALL static void ota_wr32(uint8_t *p, uint32_t v) { ota_wr16(p, v); ota_wr16(p + 2, v >> 16); }
 
-static uint32_t ota_crc16(const uint8_t *p, uint32_t n, uint32_t c)   /* poly 0x1021, init 0 */
+UI_SMALL static uint32_t ota_crc16(const uint8_t *p, uint32_t n, uint32_t c)   /* poly 0x1021, init 0 */
 {
     uint32_t i;
     while (n--) {
@@ -61,7 +61,7 @@ static uint32_t ota_crc16(const uint8_t *p, uint32_t n, uint32_t c)   /* poly 0x
     return c;
 }
 
-static void ota_jl_enc(uint8_t *p, uint32_t n)   /* UFW header cipher, key 0xFFFF */
+UI_SMALL static void ota_jl_enc(uint8_t *p, uint32_t n)   /* UFW header cipher, key 0xFFFF */
 {
     uint32_t k = 0xFFFFu;
     while (n--) {
@@ -71,7 +71,7 @@ static void ota_jl_enc(uint8_t *p, uint32_t n)   /* UFW header cipher, key 0xFFF
 }
 
 /* 8-to-7, LSB first */
-static uint32_t ota_pack7(const uint8_t *in, uint32_t n, uint8_t *out)
+UI_SMALL static uint32_t ota_pack7(const uint8_t *in, uint32_t n, uint8_t *out)
 {
     uint32_t acc = 0, nb = 0, o = 0;
     while (n--) {
@@ -88,7 +88,7 @@ static uint32_t ota_pack7(const uint8_t *in, uint32_t n, uint8_t *out)
     return o;
 }
 
-static uint32_t ota_unpack7(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t max)
+UI_SMALL static uint32_t ota_unpack7(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t max)
 {
     uint32_t acc = 0, nb = 0, o = 0;
     while (n--) {
@@ -130,18 +130,20 @@ UI_SMALL static int ota_send_msg(uint32_t cmd, const uint8_t *body, uint32_t n) 
 
 UI_SMALL static void ota_reply_identity(void)
 {
+    uint8_t id[27];
+    memset(id, 0, sizeof id);
 #ifdef OTA_IDENTITY
-    const char *id_text = OTA_IDENTITY;
-    uint8_t id[27];
-    uint32_t i;
-    for (i = 0; i < sizeof id; i++) id[i] = 0;
-    for (i = 0; i < sizeof id && id_text[i]; i++) id[i] = (uint8_t)id_text[i];
+    {
+        const char *id_text = OTA_IDENTITY;
+        uint32_t i;
+        for (i = 0; i < sizeof id && id_text[i]; i++)
+            id[i] = (uint8_t)id_text[i];
+    }
 #else
-    static const char ID[] = FELUCCA_ID;         /* loader / unmodified builds */
-    uint8_t id[27];
-    uint32_t i;
-    for (i = 0; i < sizeof id; i++)
-        id[i] = i < sizeof ID - 1u ? (uint8_t)ID[i] : 0;
+    {
+        static const char ID[] = FELUCCA_ID;         /* loader / unmodified builds */
+        memcpy(id, ID, sizeof ID - 1u < sizeof id ? sizeof ID - 1u : sizeof id);
+    }
 #endif
     ota_send_msg(0x11, id, sizeof id);
 }
@@ -175,10 +177,10 @@ UI_SMALL static void ota_service(void)
 /* one read request (3 tries x 5 s); data -> dst */
 static uint32_t ota_deadline;                    /* 0 = none; else ota_now_ms() limit of the session */
 
-static int ota_read(uint32_t addr, uint8_t *dst, uint32_t len)
+UI_SMALL static int ota_read(uint32_t addr, uint8_t *dst, uint32_t len)
 {
     uint8_t q[8];
-    uint32_t tries, t, d, i;
+    uint32_t tries, t, d;
     if (ota_deadline && (int32_t)(ota_now_ms() - ota_deadline) > 0)
         return -1;                                  /* the whole session took too long: give up */
     q[0] = 0;
@@ -200,8 +202,7 @@ static int ota_read(uint32_t addr, uint8_t *dst, uint32_t len)
             }
             if (d == len + 15u && ota_dec[2] == 0x30 && ota_rd24(ota_dec + 3) == len + 8u &&
                 ota_rd32(ota_dec + 7) == addr && ota_rd24(ota_dec + 11) == len) {
-                for (i = 0; i < len; i++)
-                    dst[i] = ota_dec[14 + i];
+                memcpy(dst, ota_dec + 14, len);
                 return 0;
             }
         }
@@ -209,30 +210,21 @@ static int ota_read(uint32_t addr, uint8_t *dst, uint32_t len)
     return -1;
 }
 
-static int ota_memeq(const uint8_t *a, const uint8_t *b, uint32_t n)
-{
-    while (n--)
-        if (*a++ != *b++)
-            return 0;
-    return 1;
-}
+#define ota_memeq(a, b, n) (memcmp((a), (b), (n)) == 0)
 
 /* JLFS head "LOADER.BIN" in front of the staged loader (vm_update_defrag), written last */
 UI_SMALL static int ota_stage_head(uint32_t len)
 {
     static const char NAME[16] = "LOADER.BIN";
     uint8_t h[32];
-    uint32_t i;
-    for (i = 0; i < 32u; i++)
-        h[i] = 0;
+    memset(h, 0, sizeof h);
     ota_wr16(h + 2, 0xFFFFu);
     ota_wr32(h + 4, OTA_AREA);
     ota_wr32(h + 8, len + 32u);
     h[12] = 0x41u;
     h[13] = 0xFFu;
     ota_wr16(h + 14, 0xFFFFu);
-    for (i = 0; i < 16u; i++)
-        h[16 + i] = (uint8_t)NAME[i];
+    memcpy(h + 16, NAME, 16);
     ota_wr16(h, ota_crc16(h + 2, 30, 0));
     return ota_prog(OTA_AREA, h, 32);
 }
@@ -269,10 +261,20 @@ UI_SMALL static int ota_ufw(uint8_t *hdr, uint32_t *fl_off, uint32_t *fl_len, ui
     return 0;
 }
 
+UI_SMALL static int ota_unstage(void)
+{
+    uint32_t i;
+    int err = 0;
+    for (i = 0; i < OTA_AREA_LEN; i += 0x1000u)
+        if (ota_erase(OTA_AREA + i))
+            err = -8;
+    return err;
+}
+
 UI_SMALL static int ota_stage(void)                       /* steps 1..6; 0 = host said success */
 {
     static uint8_t hdr[0x400], b[512], mine[512];
-    uint32_t i, n, ota_off, ota_len, fl_off, fl_len, fl_crc, c, len, own, official;
+    uint32_t i, n, ota_off, ota_len, fl_off, fl_len, fl_crc, dcrc, len, own, official;
     int rc;
     /* 1. UFW header + entry list */
     ota_show(1, 0);
@@ -285,13 +287,14 @@ UI_SMALL static int ota_stage(void)                       /* steps 1..6; 0 = hos
     if (ota_read(ota_off, b, 512))
         return -6;
     len = ota_rd32(b + 8);
+    dcrc = ota_rd16(b + 2);                                 /* outer dcrc of the body */
     if (ota_crc16(b + 2, 30, 0) != ota_rd16(b) || ota_rd32(b + 4) != 0x20u || b[12] != 0x41u ||
         ota_len != len + 0x20u || len > OTA_AREA_LEN - 0x200u || ota_crc16(b + 0x22, 30, 0) != ota_rd16(b + 0x20) ||
         ota_rd32(b + 0x20 + 8) != 0x01C0A800u)
         return -7;
-    official = ota_rd16(b) == OTA_LDR_HCRC && ota_rd16(b + 2) == OTA_LDR_DCRC && len == OTA_LDR_LEN;
+    official = ota_rd16(b) == OTA_LDR_HCRC && dcrc == OTA_LDR_DCRC && len == OTA_LDR_LEN;
     for (i = 0x48, own = 0; i + 16u <= 0x48u + 64u && !own; i++)    /* first LZ4 literals: crt0_ldr.S */
-        own = ota_memeq(b + i, (const uint8_t *)"FELUCCA-LOADER-1", 16) && ota_rd32(b + 0x20 + 4) <= 0x14000u;
+        own = memcmp(b + i, "FELUCCA-LOADER-1", 16) == 0 && ota_rd32(b + 0x20 + 4) <= 0x14000u;
     if (!official && !own)
         return -7;
     if (official) {                    /* the official loader writes the head: it must equal ours */
@@ -299,18 +302,14 @@ UI_SMALL static int ota_stage(void)                       /* steps 1..6; 0 = hos
         for (i = 0; i < 0x4000u; i += 512u) {
             if (ota_read(fl_off + i, b, 512) || ota_fread(i, mine, 512))
                 return -4;
-            if (!ota_memeq(b, mine, 512))
+            if (memcmp(b, mine, 512) != 0)
                 return -5;
         }
     }
     /* 4. stage the package's loader: erase, body, verify, head last */
     ota_show(3, 0);
-    if (ota_read(ota_off, b, 512))
-        return -6;
-    c = ota_rd16(b + 2);                                    /* outer dcrc of the body */
-    for (i = 0; i < OTA_AREA_LEN; i += 0x1000u)
-        if (ota_erase(OTA_AREA + i))
-            return -8;
+    if (ota_unstage())
+        return -8;
     {
         uint32_t crc = 0;
         for (i = 0; i < len; i += n) {
@@ -321,7 +320,7 @@ UI_SMALL static int ota_stage(void)                       /* steps 1..6; 0 = hos
             if (ota_prog(OTA_AREA + 32u + i, b, n))
                 return -10;
         }
-        if (crc != c)
+        if (crc != dcrc)
             return -11;
         for (i = 0, crc = 0; i < len; i += n) {             /* read back from flash */
             n = len - i > 512u ? 512u : len - i;
@@ -329,7 +328,7 @@ UI_SMALL static int ota_stage(void)                       /* steps 1..6; 0 = hos
                 return -11;
             crc = ota_crc16(b, n, crc);
         }
-        if (crc != c)
+        if (crc != dcrc)
             return -11;
     }
     if (ota_stage_head(len))
@@ -337,16 +336,9 @@ UI_SMALL static int ota_stage(void)                       /* steps 1..6; 0 = hos
     /* 6. the host confirms: nothing is committed without it */
     ota_show(4, 0);
     for (i = 0; i < 4u; i++)
-        if (!ota_read(0xE0000000u, b, 8) && ota_memeq(b, (const uint8_t *)"success", 8))
+        if (!ota_read(0xE0000000u, b, 8) && memcmp(b, "success", 8) == 0)
             return 0;
     return -13;
-}
-
-UI_SMALL static void ota_unstage(void)
-{
-    uint32_t i;
-    for (i = 0; i < OTA_AREA_LEN; i += 0x1000u)
-        ota_erase(OTA_AREA + i);
 }
 
 /* returns only when nothing was committed (refused, failed, or dry run) */
@@ -354,7 +346,6 @@ UI_SMALL static int ota_session(void)
 {
     static uint8_t parm[112];
     uint8_t back[112];
-    uint32_t i;
     int rc;
     ota_deadline = ota_now_ms() + 120000u;          /* step 1 normally takes ~5 s; a stalled host gives up after 2 min */
     rc = ota_stage();
@@ -364,13 +355,11 @@ UI_SMALL static int ota_session(void)
         return rc;
     }
     /* 5./7. UPDATA_PARM (update_mode_api_v2 layout), flash copy first */
-    for (i = 0; i < sizeof parm; i++)
-        parm[i] = 0;
+    memset(parm, 0, sizeof parm);
     ota_wr16(parm + 2, 0x5A0Du);
     ota_wr16(parm + 4, 0x5A01u);
     ota_wr16(parm + 6, 0x5441u);
-    for (i = 0; i < 12u; i++)
-        parm[8 + i] = (uint8_t)"ota-FM-1_015"[i];    /* the loader's own USB identity */
+    memcpy(parm + 8, "ota-FM-1_015", 12);            /* the loader's own USB identity */
     ota_wr32(parm + 72, OTA_AREA);
     ota_wr16(parm, ota_crc16(parm + 2, 78, 0));
 #if FELUCCA_OTA_DRYRUN
@@ -383,7 +372,7 @@ UI_SMALL static int ota_session(void)
                                                      * cycle leaves a broken loader behind) */
 #endif
     if (!FELUCCA_OTA_RAMONLY && (ota_prog(OTA_RES, parm, sizeof parm) || ota_fread(OTA_RES, back, sizeof back) ||
-        !ota_memeq(back, parm, sizeof parm))) {
+        memcmp(back, parm, sizeof parm) != 0)) {
         ota_unstage();
         ota_show(9, -14);
         return -14;

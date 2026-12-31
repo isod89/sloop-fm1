@@ -78,9 +78,6 @@ static const uint8_t FM1_ENC[FM1_NENC][4] = {
 };
 enum { FM1_BTN_OCT_DOWN = 0, FM1_BTN_OCT_UP = 1 };
 
-static const int8_t FM1_LED_PORT[6] = {-1, FM1_PA, FM1_PA, FM1_PH, FM1_PH, -1};
-static const uint8_t FM1_LED_BIT[6] = {0, 9, 10, 6, 9, 0};
-
 static volatile struct {
     uint32_t notes;              /* debounced: bit n = note key n (0 = F3 .. 26 = G5) */
     uint32_t buttons;            /* debounced: bit i = button i (0..13) */
@@ -109,13 +106,10 @@ static volatile uint16_t fm1_led_bg_ns; /* the backlight pulse a frame (ns), 0 =
 
 static void fm1__led_lines(uint32_t rowmask)
 {
-    uint32_t r;
-    for (r = 1; r < 5u; r++) {
-        if (rowmask & (1u << r))
-            FM1_PR(FM1_LED_PORT[r], FM1_OUT) |= 1u << FM1_LED_BIT[r];
-        else
-            FM1_PR(FM1_LED_PORT[r], FM1_OUT) &= ~(1u << FM1_LED_BIT[r]);
-    }
+    FM1_PR(FM1_PA, FM1_OUT) =
+        (FM1_PR(FM1_PA, FM1_OUT) & ~((1u << 9) | (1u << 10))) | ((rowmask & 6u) << 8);
+    FM1_PR(FM1_PH, FM1_OUT) =
+        (FM1_PR(FM1_PH, FM1_OUT) & ~((1u << 6) | (1u << 9))) | ((rowmask & 8u) << 3) | ((rowmask & 16u) << 5);
 }
 
 static void fm1__sr_bit(uint32_t w, uint32_t i)  /* bit i of w (msb first) into the 595 */
@@ -279,7 +273,7 @@ static void fm1__frame(void)
             *sub = 0;                              /* (never off the detent that long) */
         if (cur == fm1_in.enc_rest[e]) {           /* back on the detent: whole cycles, a lost transition */
             int32_t n = *sub < 0 ? -*sub : *sub;   /* or two forgiven (one click = 4 transitions) */
-            n = n >= 2 ? (n + 2) / 4 : 0;
+            n = n >= 2 ? (int32_t)((uint32_t)(n + 2) >> 2) : 0;
             fm1_in.enc_steps[e] = (int16_t)(fm1_in.enc_steps[e] + (*sub < 0 ? -n : n));
             *sub = 0;
         }

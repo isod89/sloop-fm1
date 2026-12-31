@@ -37,7 +37,7 @@ static int st_read(uint32_t off, void *dst, uint32_t n);
 static int st_erase(uint32_t off);
 static int st_prog(uint32_t off, const void *src, uint32_t n);
 
-static uint32_t st_crc32(const void *p, uint32_t n)   /* zlib CRC-32, 4 bits per step */
+UI_SMALL static uint32_t st_crc32(const void *p, uint32_t n)   /* zlib CRC-32, 4 bits per step */
 {
     static const uint32_t T[16] = {
         0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu, 0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
@@ -94,22 +94,17 @@ UI_SMALL static int st_body(uint32_t obj, uint32_t copy, const st_hdr_t *h)   /*
  * is left in st_buf); *h gets its header. */
 UI_SMALL static int st_current(uint32_t obj, st_hdr_t *h)
 {
-    st_hdr_t a, b;
-    int va = st_head(obj, 0, &a) == 0, vb = st_head(obj, 1, &b) == 0;
-    if (vb && (!va || b.seq > a.seq)) {
-        if (st_body(obj, 1, &b) == 0) {
-            *h = b;
-            return 1;
+    st_hdr_t hd[2];
+    int v[2], i, first;
+    v[0] = st_head(obj, 0, &hd[0]) == 0;
+    v[1] = st_head(obj, 1, &hd[1]) == 0;
+    first = v[1] && (!v[0] || hd[1].seq > hd[0].seq) ? 1 : 0;
+    for (i = 0; i < 2; i++) {
+        uint32_t c = (uint32_t)(first ^ i);
+        if (v[c] && st_body(obj, c, &hd[c]) == 0) {
+            *h = hd[c];
+            return (int)c;
         }
-        vb = 0;
-    }
-    if (va && st_body(obj, 0, &a) == 0) {
-        *h = a;
-        return 0;
-    }
-    if (vb && st_body(obj, 1, &b) == 0) {
-        *h = b;
-        return 1;
     }
     return -1;
 }

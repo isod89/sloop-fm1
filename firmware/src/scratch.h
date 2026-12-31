@@ -5,13 +5,16 @@
  *          st_current call and its caller's next lines (dsu_boot, fm6_bank_scan read it right after);
  *   vis    the visualiser's frame snapshot (ui_vis.c vis_l / vis_r): refilled by every vis_draw;
  *   snap   the HOME oscilloscope's (ui_draw.c graph_scope): refilled by every call;
+ *   ed_smp sample and backup chunks consumed within a single editor request.
  * None is touched by the audio interrupt or by TIMER5's poll; none is read after a return to the main
  * loop; a flash access never happens inside a draw, nor a draw inside a flash access. 3,840 B instead
- * of 6,912 (2.7 beta: the update's buffers stay its own, ota.c as in 2.6). Each user asserts its size against its own constant. */
+ * of 7,424 (2.7 beta: the update's buffers stay its own, ota.c as in 2.6). Each user asserts its size against its own constant. */
 #pragma once
 #include <stdint.h>
 static union {
     uint8_t st[4096 - 256];                  /* ST_PAYLOAD_MAX (storage.c) */
     int16_t vis[2][512];                     /* VIS_FFT (ui_vis.c): left, right */
     int16_t snap[512];                       /* SCOPE_N (ui_draw.c) */
+    uint8_t ed_smp[512];                     /* editor.c ed_smp_buf (4-byte aligned via union) */
+    uint32_t align4;                         /* guarantees >= 4-byte alignment even when __attribute__ is stripped */
 } main_scratch __attribute__((aligned(4)));

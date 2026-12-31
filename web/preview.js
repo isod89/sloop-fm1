@@ -31,10 +31,25 @@ export class LocalPreview {
   }
   async load() {
     try {
-      const response = await fetch(new URL('./sloop-preview.wasm', import.meta.url));
-      if (!response.ok) throw new Error('Build the audio preview first: python3 tools/build_preview.py');
-      const module = await WebAssembly.compile(await response.arrayBuffer());
-      await this.context.audioWorklet.addModule(new URL('./preview-worklet.js', import.meta.url));
+      const compileWasm = async () => {
+        const response = await fetch(new URL('./sloop-preview.wasm', import.meta.url));
+        if (!response.ok) throw new Error('Build the audio preview first: python3 tools/build_preview.py');
+        if (typeof WebAssembly.compileStreaming === 'function') {
+          const fallback = response.clone();
+          try {
+            const mod = await WebAssembly.compileStreaming(response);
+            fallback.body?.cancel().catch(() => {});
+            return mod;
+          } catch (_) {
+            return WebAssembly.compile(await fallback.arrayBuffer());
+          }
+        }
+        return WebAssembly.compile(await response.arrayBuffer());
+      };
+      const [module] = await Promise.all([
+        compileWasm(),
+        this.context.audioWorklet.addModule(new URL('./preview-worklet.js', import.meta.url)),
+      ]);
       this.node = new AudioWorkletNode(this.context, 'sloop-preview', {
         numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { module },
       });

@@ -40,7 +40,7 @@ UI_SMALL static uint32_t ed_fm6_bank_write(uint32_t k, const uint8_t *pk)
 #endif
 }
 
-UI_SMALL static int ed_fm6_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
+UI_SMALL static __attribute__((noinline)) int ed_fm6_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
 {
     uint8_t pk[FM6_PACKED];
     uint32_t i, rc;
@@ -57,7 +57,7 @@ UI_SMALL static int ed_fm6_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
             else
                 rc = 1;
         }
-        ed_b(n ? a[0] : 127u); ed_b(n > 1u ? a[1] : 127u); ed_b(rc);
+        ed_b3(n ? a[0] : 127u, n > 1u ? a[1] : 127u, rc);
         for (i = 0; !rc && i < FM6_PACKED; i++)
             ed_b(pk[i]);
         return 1;
@@ -75,12 +75,12 @@ UI_SMALL static int ed_fm6_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
         } else {
             rc = 1;
         }
-        ed_b(n ? a[0] : 127u); ed_b(n > 1u ? a[1] : 127u); ed_b(rc);
+        ed_b3(n ? a[0] : 127u, n > 1u ? a[1] : 127u, rc);
         return 1;
     case ED_FM6_LIST:                                      /* -> factory count, bank count, then per slot: used, name */
         if (n)
             return 0;
-        ed_b(FM6_NFACTORY); ed_b(FM6_BANK_N);
+        ed_b2(FM6_NFACTORY, FM6_BANK_N);
         for (i = 0; i < FM6_NFACTORY + FM6_BANK_N; i++) {
             uint32_t used = i < FM6_NFACTORY || (fm6_bank_read && !fm6_bank_read(i - FM6_NFACTORY, pk));
             ed_b(used);
@@ -92,7 +92,7 @@ UI_SMALL static int ed_fm6_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
         return 1;
     case ED_FM6_ERASE:                                     /* bank index -> index, rc */
         rc = n != 1u || a[0] >= FM6_BANK_N ? 1u : ed_fm6_bank_write(a[0], 0);
-        ed_b(n ? a[0] : 127u); ed_b(rc);
+        ed_b2(n ? a[0] : 127u, rc);
         return 1;
     }
     return 0;

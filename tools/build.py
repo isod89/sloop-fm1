@@ -37,7 +37,7 @@ APP_SLOT = fm1pkg_make.APP_SLOT
 LOADER_LOAD = 0x01C0A800
 LOADER_NAME = b"usb_hid_ota.bin"    # the file name the SPL looks for
 DOCKER_IMAGE = os.environ.get("JIELI_DOCKER_IMAGE", "debian:bookworm-slim")
-CFLAGS = ["-Os", "-ffunction-sections", "-fno-builtin", "-Wall", "-Wno-unused-function"]
+CFLAGS = ["-Os", "-ffunction-sections", "-fdata-sections", "-fno-builtin", "-Wall", "-Wno-unused-function"]
 LINE = re.compile(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)\s*\t(.*)$")
 
 # SDK files of AC79NN_SDK_V1.2.1_2023-12-13 (the tested version)
@@ -93,17 +93,44 @@ def tc_all(*cmds):
         return list(ex.map(lambda c: tc(*c), cmds))
 
 
+def _header_key(paths):
+    """Hash inputs, including absent optional assets and tool versions."""
+    import PIL
+    h = hashlib.sha256(repr((sys.version_info[:2], PIL.__version__)).encode())
+    for path in paths:
+        h.update(path.name.encode() + b"\0")
+        h.update(hashlib.sha256(path.read_bytes()).digest() if path.is_file() else b"missing")
+    return h.hexdigest()
+
+
 def generate():
     """generated headers (fonts, icons, tables, samples)"""
     GEN.mkdir(parents=True, exist_ok=True)
     tools = SRC / "tools"
-    cmds = [[tools / "gen_font.py", GEN / "felucca_font.h"],
-            [tools / "gen_icons.py", GEN / "felucca_icons.h"],
-            [tools / "gen_tables.py", GEN / "felucca_tables.h"],
-            [tools / "gen_samples.py", GEN / "felucca_samples.h"],
-            [tools / "gen_drumkits.py", GEN / "felucca_drumkits.h"],
-            [tools / "gen_fm6_patches.py", GEN / "felucca_fm6.h"],
-            [tools / "gen_logo.py", GEN / "sloop_logo.h"]]
+    assets = SRC / "assets"
+    force = os.environ.get("FORCE_REGEN") == "1"
+    specs = [
+        ("gen_font.py", "felucca_font.h", [assets / "fonts" / "ter-u16b.bdf"]),
+        ("gen_icons.py", "felucca_icons.h", [assets / "icons.png", assets / "icons.json"]),
+        ("gen_tables.py", "felucca_tables.h", []),
+        ("gen_drumkits.py", "felucca_drumkits.h", [tools / "drumkit_levels.json"]),
+        ("gen_fm6_patches.py", "felucca_fm6.h", []),
+        ("gen_logo.py", "sloop_logo.h", []),
+    ]
+    # gen_samples has its own content cache including the WAVs, Python version and SLICE setting.
+    cmds = [[tools / "gen_samples.py", GEN / "felucca_samples.h"]]
+    stamps = {}
+    for name, header, deps in specs:
+        script, out = tools / name, GEN / header
+        stamp = out.with_suffix(".sha256")
+        # Snapshot dependencies before launching the generator. Also verify the
+        # output, since build_preview can independently rewrite shared headers.
+        key = _header_key([script, *deps])
+        if not force and out.is_file() and stamp.is_file():
+            if stamp.read_bytes() == (key + hashlib.sha256(out.read_bytes()).hexdigest()).encode():
+                continue
+        cmds.append([script, out])
+        stamps[script] = stamp, key
     procs = [subprocess.Popen([sys.executable, *map(str, c)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True) for c in cmds]
     failed = []
@@ -111,24 +138,18 @@ def generate():
         sys.stdout.write(p.communicate()[0])
         if p.returncode:
             failed.append(c[0].name)
+        elif c[0] in stamps:
+            stamp, key = stamps[c[0]]
+            stamp.write_text(key + hashlib.sha256(c[1].read_bytes()).hexdigest())
     if failed:
         raise SystemExit(f"build: {', '.join(failed)} failed")
 
 
 # ---- update loader
 
-def crc16(d, c=0):
-    for b in d:
-        c ^= b << 8
-        for _ in range(8):
-            c = ((c << 1) ^ 0x1021) if c & 0x8000 else c << 1
-        c &= 0xFFFF
-    return c
-
-
 def ldr_head(dcrc, a, b, attr, name):
     body = struct.pack("<HIIBBH16s", dcrc, a, b, attr, 0, 0, name)
-    return struct.pack("<H", crc16(body)) + body
+    return struct.pack("<H", fm1pkg_make.crc16(body)) + body
 
 
 def ldr_wrap(image):
@@ -141,15 +162,15 @@ def ldr_wrap(image):
         if len(c) > 4096 or lz4blk.decompress(c) != raw:
             raise SystemExit(f"loader: block {i // 4096} does not compress below 4096 B")
         blocks += struct.pack("<II", len(c), len(raw)) + c
-    inner = ldr_head(crc16(image), len(image), LOADER_LOAD, 0, LOADER_NAME)
+    inner = ldr_head(fm1pkg_make.crc16(image), len(image), LOADER_LOAD, 0, LOADER_NAME)
     body = inner + bytes(blocks)
-    return ldr_head(crc16(body), 0x20, len(body), 0x41, LOADER_NAME) + body
+    return ldr_head(fm1pkg_make.crc16(body), 0x20, len(body), 0x41, LOADER_NAME) + body
 
 
 def build_loader():
     LDR.mkdir(parents=True, exist_ok=True)
     src = FW / "loader"
-    flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src"]
+    flags = [("-Oz" if f == "-Os" else f) for f in CFLAGS] + ["-Ifirmware/hal", "-Ifirmware/src"]
     tc_all(("cc", "-c", src / "crt0_ldr.S", "-o", LDR / "crt0_ldr.o"),
            ("cc", *flags, "-c", src / "loader.c", "-o", LDR / "loader.o"))
     elf = LDR / "loader.elf"
@@ -193,8 +214,8 @@ def build_app():
            ("cc", "-c", FW / "hal" / "fm1_cpu1.S", "-o", OUT / "fm1_cpu1.o"),
            ("cc", *flags, "-c", FW / "src" / "felucca.c", "-o", OUT / "felucca.o"))
     elf = OUT / "felucca.elf"
-    tc("pi32v2/bin/ld", "-T", FW / "app.ld", OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
-       OUT / "fm1_cpu1.o", OUT / "felucca.o", "-o", elf)
+    tc("pi32v2/bin/ld", "--gc-sections", "-e", "_start", "-T", FW / "app.ld", OUT / "crt0.o", OUT / "fm1_vec.o",
+       OUT / "fm1_isr.o", OUT / "fm1_cpu1.o", OUT / "felucca.o", "-o", elf)
     for sect in ("text.bin", "data.bin", "ramtext.bin", "c1text.bin"):
         (OUT / sect).unlink(missing_ok=True)
     *_, syms, dis, rt = tc_all(("common/bin/objcopy", "-O", "binary", "-j", ".text", elf, OUT / "text.bin"),

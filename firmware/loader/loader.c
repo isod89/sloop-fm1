@@ -22,14 +22,25 @@
 #include "../src/libc.c"
 #include "../src/usb.c"
 
-static uint32_t ldr_ms(void)   /* monotonic ms; survives the TIMER4 wrap (178.9 s) */
+static __attribute__((noinline)) uint32_t ldr_ms(void)   /* monotonic ms; survives the TIMER4 wrap (178.9 s) */
 {
     static uint32_t last, acc, ms;
-    uint32_t now = fm1_ticks();
-    acc += now - last;
+    static uint8_t init;
+    uint32_t now = fm1_ticks(), elapsed;
+    if (!init) {
+        last = now;
+        init = 1;
+        return 0;
+    }
+    elapsed = now - last;
     last = now;
-    ms += acc / (1000u * FM1_TICKS_PER_US);
-    acc %= 1000u * FM1_TICKS_PER_US;
+    /* split before adding so acc + elapsed cannot wrap uint32_t */
+    ms += elapsed / (1000u * FM1_TICKS_PER_US);
+    acc += elapsed % (1000u * FM1_TICKS_PER_US);
+    if (acc >= 1000u * FM1_TICKS_PER_US) {
+        ms++;
+        acc -= 1000u * FM1_TICKS_PER_US;
+    }
     return ms;
 }
 
@@ -96,7 +107,9 @@ void ldr_main(void)
             usb.ota_req = 0;
             rc = ldr_session();
             if (rc == 0 || rc == LDR_EFLASH) {      /* done, or another flash chip: the old firmware again */
-                fm1_delay_ms(200);                  /* the "success" reply leaves */
+                uint32_t t0;
+                for (t0 = ldr_ms(); ldr_ms() - t0 < 200u;)
+                    ldr_poll();                     /* the "success" reply leaves; keep WDT + USB serviced */
                 usb_detach();
                 fm1_delay_ms(30);
                 fm1_core_reset();                   /* the SPL boots the new app */

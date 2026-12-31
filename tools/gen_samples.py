@@ -437,7 +437,7 @@ def input_key(have_cc0):
     """hash of everything the header depends on"""
     h = hashlib.sha256()
     here = Path(__file__).resolve().parent
-    for p in (here / "gen_samples.py", here / "sampleio.py"):
+    for p in (here / "gen_samples.py", here / "gen_waves.py", here / "sampleio.py"):
         h.update(p.read_bytes())
     h.update(repr((sys.version_info[:2], have_cc0, os.environ.get("FELUCCA_SLICE") == "1")).encode())   # sum() differs across versions
     files = sorted(GENDIR.glob("*.wav"))
@@ -449,20 +449,29 @@ def input_key(have_cc0):
     return h.hexdigest()
 
 
+def _try_cache(out, key):
+    try:
+        ck, digest, summary, text = CACHE.read_text().split("\n", 3)
+        if ck == key and digest == hashlib.sha256(text.encode()).hexdigest():
+            Path(out).write_text(text)
+            print(summary + " (cached)")
+            return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def main(out):
-    subprocess.run([sys.executable, str(Path(__file__).with_name("gen_waves.py")), str(GENDIR)], check=True)
     have_cc0 = CC0.exists() and any(CC0.glob("*/*.wav"))
     if not have_cc0:
         print("samples: no CC0 samples in assets/samples-cc0 - generated material only")
-    key = input_key(have_cc0)
-    try:
-        ck, summary, text = CACHE.read_text().split("\n", 2)
-        if ck == key:
-            Path(out).write_text(text)
-            print(summary + " (cached)")
+    if GENDIR.exists() and any(GENDIR.glob("D *.wav")):
+        if _try_cache(out, input_key(have_cc0)):
             return
-    except (OSError, ValueError):
-        pass
+    subprocess.run([sys.executable, str(Path(__file__).with_name("gen_waves.py")), str(GENDIR)], check=True)
+    key = input_key(have_cc0)
+    if _try_cache(out, key):
+        return
     b = Builder()
     if have_cc0:
         for name, kind in CC0_SETS:
@@ -474,7 +483,8 @@ def main(out):
     text = b.header()
     Path(out).write_text(text)
     CACHE.parent.mkdir(parents=True, exist_ok=True)
-    CACHE.write_text(f"{key}\n{b.summary()}\n{text}")
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    CACHE.write_text(f"{key}\n{digest}\n{b.summary()}\n{text}")
     print(b.summary())
 
 

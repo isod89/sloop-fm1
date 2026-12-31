@@ -20,50 +20,37 @@ static void analog_note_on(track_t *t, voice_t *v)
  * the low-pass as always (tsvf_lp itself: the same steps, bit for bit), 1 BP its band-pass v1, 2 HP in - k v1 - v2. At
  * the cutoff the three peak alike (1/k, k the damping RES sets: 2 at RES 0, ~0.15 at 127), so the soft knee after them
  * and the level stay as LP's */
-static inline int32_t analog_tap(const tsvf_t *c, int32_t k, int32_t in, int32_t *ic1, int32_t *ic2, uint32_t ft)
-{
-    int32_t v3 = in - *ic2;
-    int32_t v1 = (c->a1 * *ic1 + c->a2 * v3) >> 13;
-    int32_t v2 = *ic2 + ((c->a2 * *ic1 + c->a3 * v3) >> 13);
-    *ic1 = clamp(2 * v1 - *ic1, -150000, 150000);
-    *ic2 = clamp(2 * v2 - *ic2, -150000, 150000);
-    return ft == 1u ? v1 : in - ((k * v1) >> 12) - v2;
-}
-#define ANALOG_K(res) (8192 - (res) * 7600 / 127)     /* tsvf_coef's damping, Q12 */
-
-/* the voice through the filter TYPE ft: analog_render's loop with ft 0 (a constant: LP, the code as it always was),
- * analog_render_f's with BP / HP (its own copy: the LP loop gains nothing) */
-static inline __attribute__((always_inline)) void analog_body(track_t *t, voice_t *v, int32_t *out, uint32_t n,
-                                                              const vmod_t *m, uint32_t ft)
+static void analog_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     const int16_t *p = t->p;
-    uint32_t wave = (uint32_t)p[P_E0], i;
+    uint32_t wave = (uint32_t)p[P_E0], ft = (uint32_t)p[P_FTYPE], i;
     int32_t det = p[P_E1], mix = p[P_E2], noise = p[P_E3];
     int32_t cut = (p[P_E4] << 8) + m->cutoff + (p[P_E7] * (v->pitch16 - 60 * 16) >> 4);
     tsvf_t flt;
     int32_t drive = 32768 + p[P_E6] * 768;                       /* 1x .. 4x */
     int32_t dw = p[P_E6] * 258;                                  /* DRV: dry -> driven (a clean range low) */
-    uint32_t inc1 = m->inc;
-    /* DTN in cents: whole 1/16 semitones from the table, the rest as a fine factor */
-    int32_t d16 = det * 16 / 100, rem = det * 16 - d16 * 100;            /* rem: 1/1600 semitone */
-    uint32_t inc2 = pitch_inc(clamp(m->pitch16 + d16, 0, 2047));
-    inc2 += (uint32_t)((int32_t)(inc2 >> 12) * (rem * 2367 / 16000));
-    uint32_t pw = 0x80000000u + (uint32_t)((m->shape - (64 << 8)) << 15);
+    uint32_t inc1 = m->inc, inc2 = inc1;
+    uint32_t pw = wave == 4u ? 0x60000000u + ((uint32_t)m->shape << 15) : 0x80000000u;
     int32_t m2 = mix * 258, m1 = 32767 - m2;                    /* osc mix Q15 */
     int32_t nz = noise * 200, drv = p[P_E6];
     uint32_t ph0 = v->ph[0], ph1 = v->ph[1];                  /* state in locals: out[] may alias v->s[] */
     int32_t ic1 = v->s[0], ic2 = v->s[1], nst = v->s[2];
-    int32_t fk = ft ? ANALOG_K(p[P_E5]) : 0;
-    tsvf_coef(&flt, cut, p[P_E5]);
-    if (det == 0)
-        inc2 = inc1;
+    int32_t fk = tsvf_coef(&flt, cut, p[P_E5]);
+    amp_ramp_t amp = amp_init(m);
+    if (det) {
+        /* DTN in cents: whole 1/16 semitones from the table, the rest as a fine factor */
+        int32_t d16 = det * 16 / 100, rem = det * 16 - d16 * 100;   /* rem: 1/1600 semitone */
+        inc2 = pitch_inc(clamp(m->pitch16 + d16, 0, 2047));
+        inc2 += (uint32_t)((int32_t)(inc2 >> 12) * (rem * 2367 / 16000));
+    }
     for (i = 0; i < n; i++) {
         int32_t a, b = 0, s;
         switch (wave) {
         case 1:
-            a = osc_pulse(ph0, inc1, 0x80000000u);
+        case 4:
+            a = osc_pulse(ph0, inc1, pw);
             if (m2)
-                b = osc_pulse(ph1, inc2, 0x80000000u);
+                b = osc_pulse(ph1, inc2, pw);
             break;
         case 2:
             a = osc_tri(ph0);
@@ -74,11 +61,6 @@ static inline __attribute__((always_inline)) void analog_body(track_t *t, voice_
             a = osc_sine(ph0);
             if (m2)
                 b = osc_sine(ph1);
-            break;
-        case 4:
-            a = osc_pulse(ph0, inc1, pw);
-            if (m2)
-                b = osc_pulse(ph1, inc2, pw);
             break;
         default:
             a = osc_saw(ph0, inc1);
@@ -94,32 +76,21 @@ static inline __attribute__((always_inline)) void analog_body(track_t *t, voice_
         if (drv)                                      /* pre-shifts: drive is up to 4x, no overflow */
             s += mulq15(softclip(((s >> 2) * (drive >> 2)) >> 11) - s, dw);
         {   /* filter: linear up to half scale, then a soft knee (only resonance peaks saturate) */
-            int32_t y = ft ? analog_tap(&flt, fk, s >> 1, &ic1, &ic2, ft) : tsvf_lp(&flt, s >> 1, &ic1, &ic2), a = y < 0 ? -y : y;
-            if (a > 16000) {
-                a = 16000 + (softclip((a - 16000) * 2) >> 1);
-                y = y < 0 ? -a : a;
-            }
-            s = y << 1;
+            int32_t in = s >> 1, v3 = in - ic2;
+            int32_t v1 = (flt.a1 * ic1 + flt.a2 * v3) >> 13;
+            int32_t v2 = ic2 + ((flt.a2 * ic1 + flt.a3 * v3) >> 13);
+            int32_t y = !ft ? v2 : ft == 1u ? v1 : in - ((fk * v1) >> 12) - v2;
+            ic1 = clamp(2 * v1 - ic1, -150000, 150000);
+            ic2 = clamp(2 * v2 - ic2, -150000, 150000);
+            s = soft_knee(y, 16000) * 2;
         }
-        out[i] += mulq15(mulq15(s, amp_at(m, i)), VOICE_FS) << 1;
+        *out++ += mulq15(mulq15(s, amp_step(&amp)), VOICE_FS) * 2;
     }
     v->ph[0] = ph0;
     v->ph[1] = ph1;
     v->s[0] = ic1;
     v->s[1] = ic2;
     v->s[2] = nst;
-}
-static __attribute__((noinline)) void analog_render_f(track_t *t, voice_t *v, int32_t *out, uint32_t n,
-                                                      const vmod_t *m)
-{
-    analog_body(t, v, out, n, m, t->p[P_FTYPE] == 1 ? 1u : 2u);
-}
-static void analog_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
-{
-    if (t->p[P_FTYPE])                                  /* BP / HP (2.6) */
-        analog_render_f(t, v, out, n, m);
-    else
-        analog_body(t, v, out, n, m, 0);
 }
 
 static const preset_t ANALOG_PRESETS[] = {

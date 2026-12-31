@@ -42,47 +42,34 @@ static const uint16_t DRW_LV[9] = {0, 2920, 4125, 5827, 8231, 11627, 16423, 2319
 /* the 16 registrations, one digit per bar: 16' 5 1/3' 8' 4' 2 2/3' 2' 1 3/5' 1 1/3' 1' */
 static const char *const N_DRW_REG[] = {"FLUTE", "MELLO", "HOLLW", "SMOOT", "3BAR", "BLUES", "GOSPL", "ROCK",
                                         "TOPS", "CLARI", "REED", "STRNG", "CHAPL", "BRITE", "BASS", "FULL"};
-static const char DRW_REG[16][DRW_NP + 1] = {
-    "008000000", /* FLUTE  one soft flute */
-    "008400000", /* MELLO  flute and octave */
-    "800800000", /* HOLLW  sub and octave, hollow */
-    "838000000", /* SMOOT  smooth comping */
-    "888000000", /* 3BAR   the first three bars out */
-    "888800000", /* BLUES  three bars and the octave */
-    "888600006", /* GOSPL  body with a little shimmer */
-    "888000888", /* ROCK   body and the top three */
-    "800000888", /* TOPS   sub and the top only */
-    "008080800", /* CLARI  odd harmonics, reedy-hollow */
-    "008765432", /* REED   a falling slope, brassy */
-    "006876540", /* STRNG  bright and thin */
-    "004432000", /* CHAPL  soft, churchy */
-    "008888000", /* BRITE  even bars, bright */
-    "858000000", /* BASS   for the left hand */
-    "888888888", /* FULL   everything */
+static const uint8_t DRW_REG[16][DRW_NP] = {
+    {0, 0, 8, 0, 0, 0, 0, 0, 0}, /* FLUTE  one soft flute */
+    {0, 0, 8, 4, 0, 0, 0, 0, 0}, /* MELLO  flute and octave */
+    {8, 0, 0, 8, 0, 0, 0, 0, 0}, /* HOLLW  sub and octave, hollow */
+    {8, 3, 8, 0, 0, 0, 0, 0, 0}, /* SMOOT  smooth comping */
+    {8, 8, 8, 0, 0, 0, 0, 0, 0}, /* 3BAR   the first three bars out */
+    {8, 8, 8, 8, 0, 0, 0, 0, 0}, /* BLUES  three bars and the octave */
+    {8, 8, 8, 6, 0, 0, 0, 0, 6}, /* GOSPL  body with a little shimmer */
+    {8, 8, 8, 0, 0, 0, 8, 8, 8}, /* ROCK   body and the top three */
+    {8, 0, 0, 0, 0, 0, 8, 8, 8}, /* TOPS   sub and the top only */
+    {0, 0, 8, 0, 8, 0, 8, 0, 0}, /* CLARI  odd harmonics, reedy-hollow */
+    {0, 0, 8, 7, 6, 5, 4, 3, 2}, /* REED   a falling slope, brassy */
+    {0, 0, 6, 8, 7, 6, 5, 4, 0}, /* STRNG  bright and thin */
+    {0, 0, 4, 4, 3, 2, 0, 0, 0}, /* CHAPL  soft, churchy */
+    {0, 0, 8, 8, 8, 8, 0, 0, 0}, /* BRITE  even bars, bright */
+    {8, 5, 8, 0, 0, 0, 0, 0, 0}, /* BASS   for the left hand */
+    {8, 8, 8, 8, 8, 8, 8, 8, 8}, /* FULL   everything */
 };
 static const char *const N_DRW_PERC[] = {"OFF", "2ND", "3RD", "2SOFT", "3SOFT", "2SLOW", "3SLOW"};
 static const char *const N_DRW_ROTR[] = {"OFF", "SLOW", "FAST"};
 
-/* partial frequency / note frequency, as a shift-and-add of the note's increment; FOLD_LIM:
+/* partial frequency / note frequency, as (x * DRW_MUL[k]) >> 1; FOLD_LIM:
  * the note increment above which the partial would pass DRW_FOLD */
 static const uint32_t DRW_FOLD_LIM[DRW_NP] = {
     DRW_FOLD * 2u, DRW_FOLD / 3u * 2u, DRW_FOLD, DRW_FOLD / 2u, DRW_FOLD / 3u, DRW_FOLD / 4u, DRW_FOLD / 5u,
     DRW_FOLD / 6u, DRW_FOLD / 8u,
 };
-static inline uint32_t drw_ratio(uint32_t k, uint32_t x)
-{
-    switch (k) {
-    case 0: return x >> 1;
-    case 1: return x + (x >> 1);
-    case 2: return x;
-    case 3: return x << 1;
-    case 4: return x * 3u;
-    case 5: return x << 2;
-    case 6: return x * 5u;
-    case 7: return x * 6u;
-    default: return x << 3;
-    }
-}
+static const uint8_t DRW_MUL[DRW_NP] = {1, 3, 2, 4, 6, 8, 10, 12, 16};
 
 /* rotor speeds as phase increments per block (CTL samples): Hz * CTL / FS * 2^32 */
 #define DRW_HZ(h) ((int32_t)((h) * 3116457.0))
@@ -121,12 +108,10 @@ typedef struct {                 /* per voice */
 typedef struct { drw_trk_t t; drw_vc_t v[NVOICE]; } drw_part_t;
 static drw_part_t *drw_of(const track_t *t) { return (drw_part_t *)eng_arena_of(t, ENGI_DRAWBAR); }
 
-/* the bar level 0..8 of partial k: the registration plus SUB / BODY / TOP */
-static int32_t drw_level(const int16_t *p, uint32_t k)
+_Static_assert(sizeof(voice_t) == 84u, "voice_t is 84 B");
+static inline uint32_t drw_vi(const track_t *t, const voice_t *v)
 {
-    int32_t d = DRW_REG[(uint32_t)p[P_E0] & 15u][k] - '0';
-    d += k < 2u ? p[P_E1] : k < 4u ? p[P_E2] : p[P_E3];
-    return clamp(d, 0, 8);
+    return ((((uint32_t)((const uint8_t *)v - (const uint8_t *)t->v) >> 2) * 3121u) >> 16) & (NVOICE - 1u);
 }
 
 /* once per block, before the voices: bar gains, percussion, click, drive, the rotors */
@@ -134,11 +119,16 @@ static void drawbar_block(track_t *t)
 {
     drw_trk_t *T = &drw_of(t)->t;
     const int16_t *p = t->p;
-    uint32_t k, perc = (uint32_t)p[P_E4] % 7u, rot = (uint32_t)p[P_E7] % 3u;
-    int32_t s = 0, lv[DRW_NP];
-    uint32_t norm;
+    const uint8_t *reg = DRW_REG[(uint32_t)p[P_E0] & 15u];
+    int32_t sub = p[P_E1], body = p[P_E2], top = p[P_E3], s = 0, lv[DRW_NP], rwet;
+    uint32_t k, perc = (uint32_t)p[P_E4], rot = (uint32_t)p[P_E7], norm;
+    if (perc >= 7u)
+        perc %= 7u;
+    if (rot >= 3u)
+        rot %= 3u;
     for (k = 0; k < DRW_NP; k++) {
-        lv[k] = perc && k == DRW_NP - 1u ? 0 : DRW_LV[drw_level(p, k)];   /* PERC on: the 1' bar is off */
+        int32_t d = (int32_t)reg[k] + (k < 2u ? sub : k < 4u ? body : top);
+        lv[k] = perc && k == DRW_NP - 1u ? 0 : DRW_LV[clamp(d, 0, 8)];   /* PERC on: the 1' bar is off */
         s += lv[k];
     }
     /* sum of the gains = 2.4 s / (s + 1.5) (s in units of a full bar): one bar 0.96, three 1.6,
@@ -159,27 +149,25 @@ static void drawbar_block(track_t *t)
         T->dg = 0;
     }
     /* rotors: each speed eases to its target (high rotor tau ~0.37 s, low ~1.5 s) */
+    rwet = T->rwet + (((rot ? 32767 : 0) - T->rwet) >> 5);   /* ~25 ms in or out */
+    T->rwet = rwet;
     for (k = 0; k < 2u; k++) {
-        int32_t sp, c, sn, dep;
+        int32_t sp, c, sn, dep, fm;
         T->rsp[k] += (DRW_ROT_SPD[k][rot] - T->rsp[k]) >> (k ? 11 : 9);
         sp = T->rsp[k];
         T->rph[k] += (uint32_t)sp;
         sn = sine_i(T->rph[k]);
         c = sine_i(T->rph[k] + 0x40000000u);
         dep = k ? 7000 : 13000;                         /* AM depth: low rotor 21 %, high 40 % */
-        T->am[k] = 32767 - mulq15(dep, (32767 - c) >> 1);
-        T->fm[k] = (sn * (sp >> (k ? 17 : 16))) >> 15;  /* Doppler: +-0.5 % fast (high), +-0.2 % (low) */
-    }
-    T->rwet += ((rot ? 32767 : 0) - T->rwet) >> 5;      /* ~25 ms in or out */
-    for (k = 0; k < 2u; k++) {
-        T->am[k] = 32767 - mulq15(T->rwet, 32767 - T->am[k]);
-        T->fm[k] = mulq15(T->fm[k], T->rwet);
+        T->am[k] = 32767 - mulq15(rwet, mulq15(dep, (32767 - c) >> 1));
+        fm = (sn * (sp >> (k ? 17 : 16))) >> 15;        /* Doppler: +-0.5 % fast (high), +-0.2 % (low) */
+        T->fm[k] = mulq15(fm, rwet);
     }
 }
 
 static void drawbar_note_on(track_t *t, voice_t *v)
 {
-    uint32_t vi = (uint32_t)(v - t->v) % NVOICE, k, held = 0;
+    uint32_t vi = drw_vi(t, v), k, held = 0;
     drw_vc_t *V = &drw_of(t)->v[vi];
     for (k = 0; k < NVOICE; k++)                        /* single trigger: another key of the part held? */
         if (&t->v[k] != v && t->v[k].active && t->v[k].gate && t->v[k].stage != 4u)
@@ -200,13 +188,16 @@ static void drawbar_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, con
 {
     drw_part_t *P = drw_of(t);
     const drw_trk_t *T = &P->t;
-    drw_vc_t *V = &P->v[(uint32_t)(v - t->v) % NVOICE];
-    int32_t acc[CTL], perc1, clk0, clk1;
-    uint32_t i, k;
+    drw_vc_t *V = &P->v[drw_vi(t, v)];
+    int32_t acc[CTL], *ap, *end, perc1, clk0, clk1;
+    uint32_t k;
+    if (!n)
+        return;
     if (n > CTL)
         n = CTL;
-    for (i = 0; i < n; i++)
-        acc[i] = 0;
+    end = acc + n;
+    for (ap = acc; ap < end; ap++)
+        *ap = 0;
     perc1 = (int32_t)(((uint32_t)V->perc * T->pdec) >> 16);
     for (k = 0; k < DRW_NP; k++) {
         uint32_t x = m->inc, inc, ph = V->ph[k];
@@ -215,7 +206,7 @@ static void drawbar_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, con
             g1 += mulq15(T->plev, perc1);
         while (x > DRW_FOLD_LIM[k])                     /* fold back above ~6 kHz */
             x >>= 1;
-        inc = drw_ratio(k, x);
+        inc = (x * DRW_MUL[k]) >> 1;
         r = inc < DRW_XOVER;                            /* 1: the low rotor */
         g1 = mulq15(g1, T->am[r]);
         inc += (uint32_t)((int32_t)(inc >> 16) * T->fm[r]);
@@ -225,16 +216,16 @@ static void drawbar_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, con
             continue;
         }
         if (g0 == g1) {
-            for (i = 0; i < n; i++) {
+            for (ap = acc; ap < end; ap++) {
                 ph += inc;
-                acc[i] += (SINE[ph >> 22] * g1) >> 15;
+                *ap += (SINE[ph >> 22] * g1) >> 15;
             }
         } else {                                        /* gain ramp over the block (CTL = 32) */
             int32_t gq = g0 << 5, dg = g1 - g0;
-            for (i = 0; i < n; i++) {
+            for (ap = acc; ap < end; ap++) {
                 ph += inc;
                 gq += dg;
-                acc[i] += (SINE[ph >> 22] * (gq >> 5)) >> 15;
+                *ap += (SINE[ph >> 22] * (gq >> 5)) >> 15;
             }
         }
         V->ph[k] = ph;
@@ -252,22 +243,25 @@ static void drawbar_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, con
         clk1 = mulq15(V->clk, T->clk);
         dc = clk1 - clk0;
         clk0 <<= 5;
-        for (i = 0; i < n; i++) {
+        for (ap = acc; ap < end; ap++) {
             int32_t z = (int32_t)(noise32(&nst) >> 17) - 16384, y = z - hp;
             hp += y >> 3;
             clk0 += dc;
-            acc[i] += (y * (clk0 >> 5)) >> 15;
+            *ap += (y * (clk0 >> 5)) >> 15;
         }
         V->nz = nst;
         V->hp = hp;
     }
     if (T->dg) {                                        /* overdrive */
         int32_t dg = T->dg, dcomp = T->dcomp;
-        for (i = 0; i < n; i++)
-            acc[i] = (softclip((acc[i] * dg) >> 9) * dcomp) >> 8;
+        for (ap = acc; ap < end; ap++)
+            *ap = (softclip((*ap * dg) >> 9) * dcomp) >> 8;
     }
-    for (i = 0; i < n; i++)                             /* acc: Q15 with headroom to 4.0 */
-        out[i] += mulq15(mulq15(acc[i] >> 1, amp_at(m, i)), VOICE_FS) << 1;
+    {
+        amp_ramp_t amp = amp_init(m);
+        for (ap = acc; ap < end; ap++)                  /* acc: Q15 with headroom to 4.0 */
+            *out++ += mulq15(mulq15(*ap >> 1, amp_step(&amp)), VOICE_FS) << 1;
+    }
 }
 
 static const preset_t DRAWBAR_PRESETS[] = {

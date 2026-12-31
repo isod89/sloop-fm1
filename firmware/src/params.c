@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
 /* Parameter descriptors, formatting and the page table. */
+#ifndef UI_SMALL
+#define UI_SMALL
+#endif
 static const char *const N_LWAVE[] = {"SIN", "TRI", "SAW", "SQR", "S&H"};
 /* SLOOP 2.6, after Felucca 1.4 / 1.5 (Leo Kuroshita) ----------------------------------------------------------------
  * LFO 2. SYNC: OFF (RATE), or one cycle per note value of the tempo, longest first (LSYNC_UNITS: in core.h div_units'
@@ -72,7 +75,7 @@ static const char *const N_ENGNAME[] = {"ANALOG", "DIGITAL", "PHASE", "LOFI", "S
 };
 
 #define PD(l, f, mn, mx, df) {l, f, mn, mx, df, 0, 0}
-#define PE(l, n, df) {l, F_ENUM, 0, (int16_t)(sizeof(n) / sizeof(n[0]) - 1), df, n, 0}
+#define PE(l, n, df) {l, F_ENUM, 0, (uint8_t)(sizeof(n) / sizeof(n[0]) - 1), df, n, 0}
 
 static const param_desc_t TP[P_COUNT] = {
     [P_LEVEL] = PD("LVL", F_DB, 0, 127, 104),
@@ -142,7 +145,7 @@ static const param_desc_t TP[P_COUNT] = {
     [P_LPOL] = PE("POL", N_LPOL, 0),
 };
 /* a preset's extra parameters (preset_t.x) into p, each clamped to its range */
-static void preset_extras(int16_t *p, const preset_t *pr)
+UI_SMALL static void preset_extras(int16_t *p, const preset_t *pr)
 {
     uint32_t i;
     for (i = 0; i + 1u < 8u; i += 2u) {
@@ -216,7 +219,7 @@ static const param_desc_t INS_DESC[3][3] = {
     {PU("RATE", F_LFOHZ, 64, 0, 0), PU("DEPTH", F_PCT, 96, 0, 0), PU("FDBK", F_PCT, 96, 0, 0)},
 };
 #undef PU
-static const param_desc_t *ins_desc(int32_t type, uint32_t k)
+UI_SMALL static const param_desc_t *ins_desc(int32_t type, uint32_t k)
 {
     if (type <= 0 || type >= (int32_t)NELEM(N_ITYPE))
         return &TP[P_IA + k];
@@ -228,7 +231,7 @@ static const param_desc_t ESYNC_DESC[3] = {   /* ATK DEC REL with ENV SYNC on: t
     {"REL", F_INT, 0, 127, 60, ESYNC_NAMES, 0},
 };
 
-static const param_desc_t *track_desc(const track_t *t, uint32_t id)
+UI_SMALL static const param_desc_t *track_desc(const track_t *t, uint32_t id)
 {
     if(is_drum(t) && id==P_E0) return &DRUM_KIT_DESC;
     if (id >= P_IA && id <= P_IC)                     /* the INSERT's values as its TYPE names them */
@@ -245,7 +248,7 @@ static const param_desc_t *track_desc(const track_t *t, uint32_t id)
 
 /* a knob turned `steps` on an F_INT with a 0-terminated name list (ENV SYNC's note values, the INSERT's BITS and
  * RATE): a name a detent, landing on the first value that shows it (2.6, as Felucca 1.5's ENV SYNC) */
-static int32_t names_turn(const param_desc_t *d, int32_t v, int32_t steps)
+UI_SMALL static int32_t names_turn(const param_desc_t *d, int32_t v, int32_t steps)
 {
     int32_t n = 0, range = d->max - d->min + 1, k;
     while (d->names[n])
@@ -255,7 +258,7 @@ static int32_t names_turn(const param_desc_t *d, int32_t v, int32_t steps)
 }
 
 /* value string (<= 5 chars) and unit for a parameter value */
-static void param_format(const param_desc_t *d, int32_t v, char *val, const char **unit)
+UI_SMALL static void param_format(const param_desc_t *d, int32_t v, char *val, const char **unit)
 {
     *unit = "";
     switch (d->fmt) {
@@ -277,13 +280,9 @@ static void param_format(const param_desc_t *d, int32_t v, char *val, const char
         }
         break;
     case F_BIPCT:
+        if (v > 0)
+            *val++ = '+';
         fmt_int(val, v * 100 / 64);
-        if (v > 0) {
-            char t[8];
-            fmt_int(t, v * 100 / 64);
-            val[0] = '+';
-            str_cpy(val + 1, t, 6);
-        }
         *unit = "%";
         break;
     case F_TIME: {
@@ -328,22 +327,19 @@ static void param_format(const param_desc_t *d, int32_t v, char *val, const char
     case F_DB:
         if (v <= 0) {
             str_cpy(val, "OFF", 6);
-        } else if (LEVEL_DB_X10[v] > -100) {
-            fmt_fix(val, LEVEL_DB_X10[v], 1);
-            *unit = "dB";
         } else {
-            fmt_int(val, (LEVEL_DB_X10[v] - 5) / 10);   /* "-12 dB": five characters leave no room for the unit */
+            int32_t db = (v - 112) * 5;
+            if (db > -100)
+                fmt_fix(val, db, 1);
+            else
+                fmt_int(val, (db - 5) / 10);            /* "-12 dB": five characters leave no room for the unit */
             *unit = "dB";
         }
         break;
     case F_SEMI:
+        if (v > 0)
+            *val++ = '+';
         fmt_int(val, v);
-        if (v > 0) {
-            char t[8];
-            fmt_int(t, v);
-            val[0] = '+';
-            str_cpy(val + 1, t, 6);
-        }
         *unit = "st";
         break;
     case F_ENUM:
@@ -444,7 +440,7 @@ static const page_t PAGES[] = {
 /* the drum track has no sound of its own: it uses the global pages (not the preset
  * pages, nor TOOLS > INIT: page_desc), STEP, PATTERN, SLICER and TRACKS; every other page
  * shows "DRUM TRACK" */
-static int page_for_drum(const page_t *pg)
+UI_SMALL static int page_for_drum(const page_t *pg)
 {
     if (pg->scope == SC_STEP)                       /* (2.4) the synth steps' roll: the drums have their grid. Reached */
         return 0;                                   /* by ALGO from a synth track, it drew the drum steps as notes */
@@ -456,12 +452,12 @@ static int page_for_drum(const page_t *pg)
                                                        * greyed "DRUM TRACK") */
 }
 /* a page the buttons and SELECT reach on the selected track: EDIT > FILTER (TYPE) on ANALOG only */
-static int page_shown(const page_t *pg)
+UI_SMALL static int page_shown(const page_t *pg)
 {
     return pg->id[0] != P_FTYPE || (!is_drum(TSEL) && TSEL->eng_req % NENGINES == 0u);
 }
 
-static const param_desc_t *page_desc(const page_t *pg, uint32_t slot, int16_t **valp)
+UI_SMALL static const param_desc_t *page_desc(const page_t *pg, uint32_t slot, int16_t **valp)
 {
     uint32_t id = pg->id[slot];
     if (id == 0xFFu || (is_drum(TSEL) && (!page_for_drum(pg) || (pg->scope == SC_GLOBAL && id == G_INITSND)))) {

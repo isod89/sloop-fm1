@@ -25,25 +25,22 @@ UI_SMALL static void ed_dsyn_name(const char *n8)
 UI_SMALL static uint32_t ed_dsyn_store(void)
 {
 #if FELUCCA_FLASH
-    persist_t p;
     if (ed_flash_busy())
         return 3;
-    if (!flash_ok || ed_bk_put)
+    if (ed_bk_put)
         return 4;
-    persist_fill(&p);
-    if (settings_write(&p))
-        return 4;
-    persist_saved = p;
-    return 0;
+    return ed_settings_commit();
 #else
     return 4;
 #endif
 }
 
-UI_SMALL static int ed_dsyn_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
+UI_SMALL static __attribute__((noinline)) int ed_dsyn_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
 {
     uint8_t b[2u + DS_LANES * sizeof(dsnd_t)];
     uint32_t i, rc;
+    if (cmd < ED_DSYN_LIST || cmd > ED_DSYN_PLAY)
+        return 0;
     (void)dsu_kit(0);                                      /* (set up) */
     switch (cmd) {
     case ED_DSYN_LIST:
